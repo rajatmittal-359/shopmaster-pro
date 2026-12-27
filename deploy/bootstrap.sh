@@ -33,6 +33,7 @@ fi
 echo "▸ security updates on, fail2ban on"
 sudo dpkg-reconfigure -f noninteractive unattended-upgrades >/dev/null 2>&1 || true
 sudo systemctl enable --now fail2ban >/dev/null
+curl -fsSL "$REPO_RAW/upkeep.sh" | bash
 
 echo "▸ $DIR"
 sudo mkdir -p "$DIR/env"
