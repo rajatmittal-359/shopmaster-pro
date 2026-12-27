@@ -24,6 +24,18 @@ const sessions = require('../utils/auth/session');
 const { sendError } = require('../utils/apiError');
 const codes = require('../utils/auth/oneTimeCode');
 const { isDisposable } = require('../utils/auth/disposableDomains');
+const { openBusinessOf } = require('../utils/auth/openBusiness');
+// Held as a module object, not destructured, so a test can stand in front of it.
+const capabilities = require('../utils/capabilities');
+
+/*
+ * What these routes put in a query is text (27 Dec 2026). A JSON body can carry
+ * an object where the page sends a string, and `{ "$regex": "^a" }` as the email
+ * went straight into findOne: a script could spell out the addresses registered
+ * here, or lock accounts whose address it did not know. Refused, never cleaned.
+ */
+const notText = (body, ...keys) => keys.some((k) => body?.[k] != null && typeof body[k] !== 'string');
+const NOT_TEXT = { message: 'Please type your details in as plain text and try again.' };
 
 /*
  * Second step on a new device (19 Sep 2026): the roles that touch money -
@@ -32,9 +44,11 @@ const { isDisposable } = require('../utils/auth/disposableDomains');
  * in before). Shopify makes 2FA compulsory for staff; this is the free
  * version of the same idea. Customers get the "new sign-in" mail only.
  */
-const SECOND_STEP_ROLES = new Set(['seller', 'admin']);
 const needsSecondStep = async (user, req) => {
-  if (!SECOND_STEP_ROLES.has(user.role)) return false;
+  // What the account can do, not its `role`: a customer who opened a shop keeps
+  // the customer role (becomeSeller) and was signed in on any device with no code.
+  const can = await capabilities.capabilitiesFor(user);
+  if (!can.seller && !can.admin) return false;
   const Session = require('../models/Session');
   // Known = this browser's server-issued device cookie has signed this
   // account in within 90 days. The user-agent plays no part - it is a
@@ -83,6 +97,8 @@ const totpUtil = require('../utils/auth/totp');
  * session. The emailed new-device code is skipped for these accounts - the
  * authenticator is the stronger second step, and two second steps is a
  * sign-in nobody finishes. Shopify's staff two-step works the same way.
+ * That trade only holds while the pending token opens nothing else:
+ * authMiddleware refuses it, and tests/signInGuards keeps it so.
  */
 const TOTP_PENDING_TTL_SECONDS = 5 * 60;
 const secondFactorOrSignIn = async (user, req, res, message) => {
@@ -145,13 +161,15 @@ const deliverOtp = async (user, otp) => {
   } catch (err) {
     // Loud in the log, because this is the shop's own problem to fix - an
     // expired plan, a revoked key - and no customer can tell us about it.
-    console.error('Could not send the verification code to', user.email, '-', err.message);
+    // By id, not address: a log travels further than the mail would have.
+    console.error('Could not send the verification code to account', String(user._id), '-', err.message);
     return false;
   }
 };
 
 exports.register = async (req, res) => {
   try {
+    if (notText(req.body, 'name', 'email', 'password', 'businessName')) return res.status(400).json(NOT_TEXT);
     const { name, email, password, role, businessName } = req.body;
 
     if (!name || !email || !password) {
@@ -349,7 +367,18 @@ exports.googleSignIn = async (req, res) => {
          * Google has verified the address, which is exactly what our own OTP
          * proves. Somebody who signed up, never opened the email, and then came
          * back through Google should not be told to go and find that code.
+         *
+         * But whoever signed up was never shown to own the address, so the
+         * password on the account may be a stranger's: register with somebody's
+         * email, wait for them to arrive through Google, and that password
+         * opened their account. An unproven account loses its password and any
+         * session as it is linked - before the link is saved, so a failure in
+         * between leaves nobody in. The owner can set one of their own later.
          */
+        if (!user.isVerified) {
+          await User.updateOne({ _id: user._id }, { $unset: { password: 1 } });
+          await sessions.revokeAll(user, req, 'google_linked_unverified');
+        }
         user.isVerified = true;
         await user.save();
       } else {
@@ -376,6 +405,7 @@ exports.googleSignIn = async (req, res) => {
 // Verify OTP
 exports.verifyOtp = async (req, res) => {
   try {
+    if (notText(req.body, 'email')) return res.status(400).json(NOT_TEXT);
     const { email, otp } = req.body;
 
     if (!email || !otp) {
@@ -408,6 +438,7 @@ exports.verifyOtp = async (req, res) => {
 // Login
 exports.login = async (req, res) => {
   try {
+    if (notText(req.body, 'email', 'password')) return res.status(400).json(NOT_TEXT);
     const { email, password } = req.body;
 
     if (!email || !password) {
@@ -422,7 +453,9 @@ exports.login = async (req, res) => {
 
     if (user.lockUntil && user.lockUntil > new Date()) {
       const mins = Math.max(1, Math.ceil((user.lockUntil - Date.now()) / 60000));
-      return res.status(429).json({ message: `Too many wrong attempts. Try again in ${mins} minute${mins > 1 ? 's' : ''}, or reset your password.`, code: 'locked' });
+      // A reset does not lift the lock where two-step is on (see resetPassword), so it is not offered there.
+      const orReset = user.totp?.enabled ? '' : ', or reset your password';
+      return res.status(429).json({ message: `Too many wrong attempts. Try again in ${mins} minute${mins > 1 ? 's' : ''}${orReset}.`, code: 'locked' });
     }
 
     const isMatch = user.password ? await user.comparePassword(password) : false;
@@ -478,6 +511,7 @@ exports.loginWithCode = async (req, res) => {
   try {
     const { email, otp } = req.body || {};
     if (!email || !otp) return res.status(400).json({ message: 'Email and code required' });
+    if (notText(req.body, 'email')) return res.status(400).json(NOT_TEXT);
     const user = await User.findOne({ email }).select('+oneTimeCode');
     if (!user) return res.status(400).json({ message: 'That code is not right' });
     const r = await codes.checkCode(user, 'login', otp);
@@ -492,7 +526,9 @@ exports.loginWithCode = async (req, res) => {
 /** Send the login code again (60-second cooldown). */
 exports.resendLoginCode = async (req, res) => {
   try {
-    const user = await User.findOne({ email: req.body?.email }).select('+oneTimeCode');
+    if (!req.body?.email) return res.status(400).json({ message: 'Email required' });
+    if (notText(req.body, 'email')) return res.status(400).json(NOT_TEXT);
+    const user = await User.findOne({ email: req.body.email }).select('+oneTimeCode');
     // Same answer whether or not the address exists - no account enumeration.
     if (!user || user.oneTimeCode?.purpose !== 'login') return res.json({ message: 'If a sign-in is waiting for a code, a new one has been sent.' });
     const sent = await codes.sendCode(user, 'login');
@@ -514,6 +550,7 @@ exports.resendOtp = async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) return res.status(400).json({ message: 'Email required' });
+    if (notText(req.body, 'email')) return res.status(400).json(NOT_TEXT);
 
     const user = await User.findOne({ email }).select('+otp +otpExpiry +otpLastSentAt');
 
@@ -575,6 +612,7 @@ exports.forgotPassword = async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) return res.status(400).json({ message: 'Email required' });
+    if (notText(req.body, 'email')) return res.status(400).json(NOT_TEXT);
 
     const user = await User.findOne({ email }).select(
       '+resetTokenHash +resetTokenExpiry +resetLastSentAt'
@@ -627,6 +665,7 @@ exports.forgotPassword = async (req, res) => {
  */
 exports.resetPassword = async (req, res) => {
   try {
+    if (notText(req.body, 'token', 'password')) return res.status(400).json(NOT_TEXT);
     const { token, password } = req.body;
 
     if (!token || !password) {
@@ -668,6 +707,20 @@ exports.resetPassword = async (req, res) => {
     // Someone who resets a password they never set has proved they own the
     // inbox, which is exactly what verification asks for.
     if (!user.isVerified) user.isVerified = true;
+
+    /*
+     * The lock message says "or reset your password", and the person who did
+     * was told to wait the fifteen minutes anyway. The count was against the
+     * old password, which no longer exists.
+     *
+     * Not where two-step is on: the same lock counts wrong authenticator codes,
+     * and lifting it here would let somebody holding the mailbox but not the
+     * phone go on guessing, ten codes to a reset.
+     */
+    if (!user.totp?.enabled) {
+      user.failedLogins = 0;
+      user.lockUntil = null;
+    }
 
     await user.save();
     // A reset means the old password may be in someone else's hands: every
@@ -733,11 +786,22 @@ exports.updateMe = async (req, res) => {
   }
 };
 
+/*
+ * A reset link asked for earlier dies with the password or the address it was
+ * for. It stayed good for its whole hour, so somebody who changed their
+ * password because their mailbox was open to others could have it changed back
+ * from the mail still sitting there.
+ */
+const forgetResetLink = (user) => {
+  user.resetTokenHash = undefined;
+  user.resetTokenExpiry = undefined;
+};
+
 exports.changePassword = async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
     if (!newPassword || String(newPassword).length < 6) return res.status(400).json({ message: 'The new password needs at least 6 characters' });
-    const user = await User.findById(req.user._id).select('+password');
+    const user = await User.findById(req.user._id).select('+password +resetTokenHash +resetTokenExpiry');
     // A Google-only account has no password yet; it may set one without a current one.
     if (user.password) {
       if (!currentPassword || !(await user.comparePassword(currentPassword))) {
@@ -745,6 +809,7 @@ exports.changePassword = async (req, res) => {
       }
     }
     user.password = String(newPassword);
+    forgetResetLink(user);
     await user.save();
     // Every other device out; this one gets a fresh session so the person
     // who just typed the new password is not asked to sign in again.
@@ -758,17 +823,21 @@ exports.changePassword = async (req, res) => {
 /**
  * Delete my account - what India's DPDP Act calls erasure. The person's
  * name, email and password go; orders, reviews and payouts stay as records
- * (the law keeps ledgers), attributed to "Deleted account". A seller with
- * money still owed is asked to wait for the payout first.
+ * (the law keeps ledgers), attributed to "Deleted account". Whatever is still
+ * open is finished first: a customer's order, return or dispute, a seller's
+ * parcels and the money owed to them (utils/auth/openBusiness).
  */
 exports.deleteMe = async (req, res) => {
   try {
     const user = await User.findById(req.user._id).select('+password');
     if (user.role === 'admin') return res.status(400).json({ message: 'The admin account cannot delete itself' });
-    if (user.role === 'seller') {
-      const Order = require('../models/Order');
-      const open = await Order.countDocuments({ 'fulfilments.sellerId': user._id, 'fulfilments.status': { $in: ['pending', 'processing', 'shipped'] } });
-      if (open > 0) return res.status(400).json({ message: `${open} of your parcels are still on the way. Deliver or cancel them first, then delete the account.` });
+    // Seller by capability, not `role`: a customer who opened a shop keeps the
+    // customer role, and their products stayed on sale after they had gone.
+    const { seller } = await capabilities.capabilitiesFor(user);
+    // Everything is asked before anything is changed - a refusal leaves the account whole.
+    const open = await openBusinessOf(user._id, { seller });
+    if (open) return res.status(400).json({ message: open });
+    if (seller) {
       await Seller.updateOne({ userId: user._id }, { status: 'suspended', suspensionReason: 'Account deleted by the seller' });
       const Product = require('../models/Product');
       await Product.updateMany({ sellerId: user._id }, { isActive: false });
@@ -784,14 +853,21 @@ exports.deleteMe = async (req, res) => {
     user.totp = { enabled: false, secretEnc: '', pendingEnc: '', lastCounter: 0, recovery: [], enabledAt: null };
     user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
+    // The closed shop leaves the lists and the site's stored pages now, not when
+    // they next expire - after the saves, or a page rebuilt in between keeps it.
+    if (seller) require('../utils/hiddenSellers').forget();
     /*
      * What is theirs alone goes now: the bag, the wishlist, the bell, the
      * phone's push subscription, every session, and the addresses no order
      * ever used. Addresses an order points at are part of that order's
      * record (the invoice prints them) and stay a year - jobs/retention.
+     *
+     * An order names its buyer `customerId`. This asked for `userId`, matched
+     * no order at all, and so deleted every address, those of parcels not yet
+     * sent among them.
      */
     const Order = require('../models/Order');
-    const used = await Order.distinct('shippingAddressId', { userId: user._id });
+    const used = await Order.distinct('shippingAddressId', { customerId: user._id });
     await Promise.all([
       require('../models/Session').deleteMany({ userId: user._id }),
       require('../models/Cart').deleteMany({ userId: user._id }),
@@ -929,13 +1005,14 @@ exports.requestEmailChange = async (req, res) => {
 
 exports.confirmEmailChange = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id).select('+oneTimeCode');
+    const user = await User.findById(req.user._id).select('+oneTimeCode +resetTokenHash +resetTokenExpiry');
     const r = await codes.checkCode(user, 'email_change', req.body?.otp);
     if (!r.ok) return res.status(400).json({ message: r.reason });
     if (await User.exists({ email: r.target })) return res.status(400).json({ message: 'That email is already on another account' });
     const old = user.email;
     user.email = r.target;
     user.isVerified = true;
+    forgetResetLink(user);
     await user.save();
     sessions.record('email_changed', user._id, req, { from: old, to: r.target });
     sendEmail({ to: old, subject: 'ShopMaster Pro - your sign-in email was changed', text: `The email on your ShopMaster Pro account was changed to ${r.target}. If this was not you, reply to this mail now.` }).catch(require('../utils/quiet').quiet('email-changed mail to the old address'));

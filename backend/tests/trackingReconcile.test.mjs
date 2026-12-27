@@ -291,6 +291,21 @@ describe('what only tracking carries', () => {
  * A status word is a judgement about where a parcel is. Scans and an ETD are
  * observations, and an observation we cannot classify is still true.
  */
+describe('telling people what the webhook missed', () => {
+  it('rings the bells the webhook would have rung', async () => {
+    const courierEvents = require('../utils/courierEvents');
+    const kept = courierEvents.notifyCourierEvents;
+    courierEvents.notifyCourierEvents = vi.fn(async () => {});
+    try {
+      await reconcileOnce();
+      expect(courierEvents.notifyCourierEvents).toHaveBeenCalledTimes(1);
+      expect(courierEvents.notifyCourierEvents.mock.calls[0][2]).toEqual(['delivered']);
+    } finally {
+      courierEvents.notifyCourierEvents = kept;
+    }
+  });
+});
+
 describe('a status we have no rule for', () => {
   const unknown = () =>
     trackingSays({

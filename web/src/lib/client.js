@@ -142,6 +142,8 @@ export async function authedFetch(path, { method = 'GET', body, headers: extraHe
     const error = new Error(data.message || 'That did not work. Please try again.');
     error.status = res.status;
     error.code = data.code;
+    // Checkout: the price moved while the page was open, so nothing was ordered.
+    error.totalChanged = Boolean(data.totalChanged);
     throw error;
   }
   /*

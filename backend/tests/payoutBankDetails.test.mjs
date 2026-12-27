@@ -24,7 +24,7 @@ const require = createRequire(import.meta.url);
 const Payout = require('../models/Payout');
 const Seller = require('../models/Seller');
 const session = require('../utils/auth/session');
-const { getPayoutBankDetails } = require('../controllers/payoutController');
+const { getPayoutBankDetails, updateMyPayoutDetails, settlePayout } = require('../controllers/payoutController');
 
 const ADMIN = '6a93cf88fbb4f39f4a6d5600';
 const SELLER = '6a93cf88fbb4f39f4a6d5618';
@@ -113,5 +113,45 @@ describe('and where it must never appear', () => {
 
     expect(bankLine).toContain('requireRecentAuth');
     expect(routes).not.toMatch(/router\.get\('\/payouts',\s*[^)]*bank/i);
+  });
+});
+
+describe('changing the bank account', () => {
+  const save = async (body) => {
+    let written = null;
+    vi.spyOn(require('../utils/kyc'), 'lookupIfsc').mockResolvedValue({ ok: true, bank: 'HDFC Bank', branch: 'Gopalpura' });
+    vi.spyOn(Seller, 'findOneAndUpdate').mockImplementation(async (_q, update) => { written = update; return { _id: 's1' }; });
+    const res = { code: 200, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+    await updateMyPayoutDetails({ user: { _id: SELLER }, body: { accountNumber: '1234567890', ifscCode: 'HDFC0000123', accountHolderName: 'A Seller', ...body } }, res);
+    vi.restoreAllMocks();
+    return { res, written };
+  };
+
+  it('an empty GSTIN box leaves the saved number alone', async () => {
+    for (const gstNumber of ['', '   ', null, undefined]) {
+      const { res, written } = await save({ gstNumber });
+      expect(res.code).toBe(200);
+      expect(written.bankDetails.accountNumber).toBe('1234567890');
+      expect(written).not.toHaveProperty('gstNumber');
+    }
+  });
+
+  it('a typed GSTIN is still saved', async () => {
+    expect((await save({ gstNumber: ' 08aabcu9603r1zm ' })).written.gstNumber).toBe('08AABCU9603R1ZM');
+  });
+});
+
+describe('the "Payout paid" bell', () => {
+  it('names the money that was sent, not Rs 0', async () => {
+    const paid = { _id: PAYOUT, sellerId: SELLER, status: 'paid', reference: 'UTR1', netPayable: 2450 };
+    vi.spyOn(Payout, 'updateOne').mockResolvedValue({ modifiedCount: 1 });
+    Payout.findById = vi.fn(() => ({ lean: async () => paid }));
+    const rang = vi.spyOn(require('../utils/notify'), 'notify').mockResolvedValue({});
+    const res = { code: 200, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+    await settlePayout({ params: { payoutId: PAYOUT }, body: { reference: 'UTR1' }, user: { _id: ADMIN } }, res);
+    await new Promise((r) => setImmediate(r));
+    expect(rang).toHaveBeenCalledTimes(1);
+    expect(rang.mock.calls[0][0].title).toBe('Payout paid · ₹2,450');
+    vi.restoreAllMocks();
   });
 });

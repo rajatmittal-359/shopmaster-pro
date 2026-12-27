@@ -128,6 +128,8 @@ const isPayableLine = (item, sellerId, fulfilments = []) => {
   if (item.payoutId != null) return false;
   if (sellerId && String(item.sellerId) !== String(sellerId)) return false;
   if (settledDeliveryAt(fulfilments, item.sellerId) === null) return false;
+  // The shop took the cash at the door itself; sending it again would pay twice.
+  if (fulfilmentOf(fulfilments, item.sellerId).cashWithSeller) return false;
 
   /*
    * Anything unresolved holds the money.
@@ -397,6 +399,8 @@ const markPayoutFailed = async (payoutId, { reason, adminId }) => {
     { $set: { 'items.$[line].payoutId': null } },
     { arrayFilters: [{ 'line.payoutId': payoutId }] }
   );
+  // And what was taken off it: nothing was, if nothing was paid.
+  await require('../models/SellerCharge').updateMany({ payoutId }, { $set: { payoutId: null, claimedAt: null } });
 
   return { ok: true, payout: await Payout.findById(payoutId).lean() };
 };
@@ -416,7 +420,7 @@ const markPayoutFailed = async (payoutId, { reason, adminId }) => {
  *   The rules are the ones payouts already run on, so the page cannot promise
  *   something a payout would refuse.
  *
- * @returns {{state: 'unpaid_order'|'awaiting_delivery'|'holding'|'blocked'|'ready'|'paid',
+ * @returns {{state: 'with_you'|'unpaid_order'|'awaiting_delivery'|'holding'|'blocked'|'ready'|'paid',
  *            releasesAt: Date|null, blockedReason?: string}}
  */
 const sellerPayoutStateFor = (order, sellerId) => {
@@ -435,13 +439,12 @@ const sellerPayoutStateFor = (order, sellerId) => {
     return { state: 'nothing_owed', releasesAt: null };
   }
 
+  const fulfilment = fulfilmentOf(order.fulfilments, sellerId);
+  if (fulfilment?.cashWithSeller) return { state: 'with_you', releasesAt: null };
+
   if (order.paymentStatus !== 'paid') {
     return { state: 'unpaid_order', releasesAt: null };
   }
-
-  const fulfilment = (order.fulfilments || []).find(
-    (f) => String(f.sellerId) === String(sellerId)
-  );
 
   // Read per seller, never from order.status: in a split order the other
   // seller's parcel says nothing about this one.

@@ -90,7 +90,9 @@ const returnRequested = async (orderId, sellerId) => {
     [
       `<b>${what}</b> · ${order.orderNumber}`,
       `Reason: ${esc(f.returnReason || '-')}${f.returnResolution === 'replacement' ? ' · exchange (same item again)' : ' · refund'}`,
-      'Nothing to do yet - the pickup is being booked. When it reaches you, settle it from the order page.',
+      f.returnNeedsApproval && !f.returnApprovedAt
+        ? 'The admin checks this return first - you will be told when to book the pickup.'
+        : 'Open the order and press "Book the pickup" - no rider goes until you do. When it reaches you, settle it from the order page.',
     ],
     href,
     'See the order'
@@ -119,4 +121,24 @@ const disputeOpened = async (orderId) => {
   }
 };
 
-module.exports = { newOrder, returnRequested, disputeOpened };
+/** The admin booked the courier for them: a rider is coming, so the parcel must be ready. */
+const courierBookedByAdmin = async (orderId, sellerId, { reason, courierName, awb }) => {
+  const order = await Order.findById(orderId).lean().catch(() => null);
+  if (!order) return;
+  const what = itemsOf(order, sellerId);
+  const href = panelUrl(`/orders/${order._id}`);
+  const carrier = [courierName, awb].filter(Boolean).join(' ');
+  const html = shell(
+    'We booked the courier for you',
+    [
+      `<b>${what}</b> · ${order.orderNumber}`,
+      `${esc(carrier || 'The courier')} will collect it from your pickup address. Keep the parcel packed, with the label on it.`,
+      `Booked by ShopMaster Pro. Reason: ${esc(reason)}`,
+    ],
+    href,
+    'Open the order'
+  );
+  await tell(sellerId, { category: 'orders', title: 'Courier booked for you - keep the parcel ready', body: `${plain(what)} · ${plain(carrier)} · ${plain(reason)}`.slice(0, 200), url: `/seller/orders/${order._id}`, tag: `booked-${order._id}-${sellerId}`, subject: plain(`Courier booked for ${order.orderNumber} - ${what}`), html, text: `We booked the courier for ${order.orderNumber}: ${what}. ${carrier}. Keep it packed. Reason: ${reason}. ${href}` });
+};
+
+module.exports = { newOrder, returnRequested, disputeOpened, courierBookedByAdmin };

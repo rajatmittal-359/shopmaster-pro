@@ -170,9 +170,12 @@ const withinLocalRadius = async (seller, deliveryPincode, opts = {}) => {
   return km <= (opts.radiusKm || LOCAL_RADIUS_KM);
 };
 
-/** What to charge for `weightKg` to `deliveryPincode` when no quote is available. */
-const fallbackPrice = (weightKg, deliveryPincode) => {
-  const zone = isLocalDelivery(deliveryPincode) ? 'local' : 'national';
+/**
+ * What to charge for `weightKg` to `deliveryPincode` when no quote is available.
+ * "Local" is local to the shop that sends it; without its PIN, to the house shop.
+ */
+const fallbackPrice = (weightKg, deliveryPincode, pickupPincode) => {
+  const zone = isLocalDelivery(deliveryPincode, pickupPincode) ? 'local' : 'national';
   const bands = FALLBACK_BANDS[zone];
 
   const band = bands.find((b) => weightKg <= b.upToKg);
@@ -312,12 +315,17 @@ const pickupPincodes = async (sellerIds) => {
 /** One rate call for one seller's lines; the cheapest courier of what came back. */
 const quoteParcel = async (lines, address, isCOD, pickupPincode) => {
   const weight = lines.reduce((sum, item) => sum + weightOf(item), 0);
-  const shippingData = await shiprocketService.getShippingRate(address.zipCode, weight, isCOD, pickupPincode ? { pickupPincode } : {});
+  // One silent answer prices one parcel, not the basket (27 Dec 2026): thrown
+  // on, it had two shops' parcels charged as one.
+  const shippingData = await shiprocketService.getShippingRate(address.zipCode, weight, isCOD, pickupPincode ? { pickupPincode } : {}).catch((err) => {
+    console.error('Shipping rate not available:', err.message);
+    return null;
+  });
   const couriers =
     (shippingData && shippingData.data && shippingData.data.available_courier_companies) ||
     (shippingData && shippingData.available_courier_companies) ||
     [];
-  if (couriers.length === 0) return { weight, charge: fallbackPrice(weight, address.zipCode), courier: 'Standard Shipping', fallback: true };
+  if (couriers.length === 0) return { weight, charge: fallbackPrice(weight, address.zipCode, pickupPincode), courier: 'Standard Shipping', fallback: true };
   const rateOf = (c) => c.freight_charge || c.rate || c.total_charge || 0;
   const cheapest = couriers.reduce((min, curr) => (rateOf(curr) < rateOf(min) ? curr : min));
   const codFee = isCOD ? cheapest.cod_charges || cheapest.cod_charge || 0 : 0;

@@ -216,6 +216,11 @@ export default function Earnings() {
                 value={form.gstNumber}
                 onChange={(el) => setForm({ ...form, gstNumber: el.target.value.toUpperCase() })}
               />
+              {/* The box opens blank although a number is saved, so it says so -
+                  an empty box keeps the number (payoutController). */}
+              {bank?.gstNumber && (
+                <p className="mt-1.5 text-xs text-muted-foreground">{t('{gst} is saved. Leave this empty to keep it.', { gst: bank.gstNumber })}</p>
+              )}
             </div>
 
             <div className="flex items-center gap-3 sm:col-span-2">

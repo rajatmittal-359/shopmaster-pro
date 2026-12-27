@@ -2,10 +2,11 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { getSeller, getSettings } from '@/lib/api';
 import ProductCard from '@/components/product/ProductCard';
+import Pagination from '@/components/shop/Pagination';
 import Stars from '@/components/product/Stars';
 import { Globe, MapPin, Link2, Camera, Video, MessageCircle, BookText } from 'lucide-react';
 import { serialiseJsonLd } from '@/lib/jsonLd';
-import { buildShopSchema, safeHref, shopPath } from '@/lib/shopSchema';
+import { buildShopSchema, safeHref, shopPageHref, shopPath } from '@/lib/shopSchema';
 import { ogImage, shopCard } from '@/lib/shareImage';
 import { POLICY } from '@/config/policy';
 
@@ -48,7 +49,13 @@ const since = (iso) =>
  *   a template that would tell Google the same thing about a shop selling
  *   shoes. Same rule the site frame follows (layout.js).
  */
-export async function shopMetadata(handle) {
+/** `?page=` from the address: a whole number above zero, or page 1. */
+export const pageOf = (searchParams) => {
+  const n = Number(searchParams?.page);
+  return Number.isSafeInteger(n) && n > 0 ? n : 1;
+};
+
+export async function shopMetadata(handle, page = 1) {
   const [data, settings] = await Promise.all([getSeller(handle), getSettings().catch(() => null)]);
 
   if (!data?.seller) return { title: 'Shop not found' };
@@ -151,7 +158,9 @@ export async function shopMetadata(handle) {
   return {
     title,
     description,
-    alternates: { canonical: path },
+    // Page 2 is its own page: pointing it at page 1 would tell Google to skip
+    // the products that are only there.
+    alternates: { canonical: shopPageHref(data.seller, page) },
     openGraph: {
       title,
       description: `${facts.join(' · ')}${cardTail}`,
@@ -164,14 +173,17 @@ export async function shopMetadata(handle) {
   };
 }
 
-export default async function ShopView({ handle }) {
-  const data = await getSeller(handle);
+export default async function ShopView({ handle, page = 1 }) {
+  const data = await getSeller(handle, page);
 
   // Before anything renders: an unapproved or suspended shop is a 404, and a
   // 404 has to be a real one.
   if (!data?.seller) notFound();
 
-  const { seller, products } = data;
+  const { seller, products, totalPages = 1 } = data;
+  // A page past the last one does not exist - an empty grid saying "nothing in
+  // stock" would be untrue.
+  if (page > 1 && page > totalPages) notFound();
 
   const shopSchema = buildShopSchema(seller, SITE);
 
@@ -317,6 +329,7 @@ export default async function ShopView({ handle }) {
             ))}
           </div>
         )}
+        <Pagination page={page} totalPages={totalPages} hrefFor={(n) => shopPageHref(seller, n)} />
       </section>
 
       {/*

@@ -7,8 +7,18 @@
 
 {
 	email rajatmittal359@gmail.com
-	# One box, one origin: no need for Caddy's admin API to listen at all.
-	admin off
+	# The admin endpoint, for `caddy reload` and nothing else (27 Dec 2026).
+	#
+	# This said `admin off`, "no need for it to listen at all" - but a reload
+	# travels through it ("the admin endpoint must not be disabled", Caddy's
+	# docs), so a changed Caddyfile sat on the disk unread until somebody
+	# restarted the container, while release.sh printed that the reload failed.
+	#
+	# It is bound to the container's own loopback: not the docker network the
+	# api and web containers share, and never the host - compose.yml publishes
+	# 80 and 443 only. Do not widen this to 0.0.0.0 or publish 2019: whoever
+	# reaches it can rewrite the whole front door.
+	admin localhost:2019
 }
 
 # The apex redirects to www, so every page has one canonical URL (Google,
@@ -31,8 +41,22 @@
 	# The API, same origin: cookies stay first-party (utils/auth/session), the
 	# Razorpay and Shiprocket webhooks post here, and Next's own /api rewrite
 	# is never reached because this rule wins first.
+	#
+	# A deploy replaces the API container, and the old one stops taking calls up
+	# to nine seconds before it leaves (backend/utils/gracefulStop). Without the
+	# wait below, every sign-in, bag and checkout in that gap was a 502
+	# (27 Dec 2026). Fifteen seconds covers the leaving and the new one's start.
+	#
+	# Can this send a checkout or a refund twice? No. Caddy repeats a request in
+	# two cases only (docs, reverse_proxy > lb_retry_match; `tryAgain` in its
+	# source): the connection was never made, so nothing was sent - any method;
+	# or it broke afterwards - GET only. A POST that reached the API and got no
+	# answer is a 502, as before. `lb_retry_match` is what would change that:
+	# do not add it here.
 	handle /api/* {
 		reverse_proxy api:5000 {
+			lb_try_duration 15s
+			lb_try_interval 250ms
 			# The API reads the real client address for rate limits and the AuthEvent log.
 			header_up X-Forwarded-For {remote_host}
 			header_up X-Real-IP {remote_host}
@@ -42,7 +66,10 @@
 	# The sitemap is built by the API from the catalogue (next.config rewrites it in dev).
 	handle /sitemap.xml {
 		rewrite * /api/sitemap.xml
-		reverse_proxy api:5000
+		reverse_proxy api:5000 {
+			lb_try_duration 15s
+			lb_try_interval 250ms
+		}
 	}
 
 	# Everything else is the Next.js site.

@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import ShopView, { shopMetadata } from '@/components/shop/ShopView';
+import ShopView, { pageOf, shopMetadata } from '@/components/shop/ShopView';
 
 /**
  * www.shopmasterpro.in/charming-jewels - a shop's short link (27 Sep 2026).
@@ -22,15 +22,15 @@ import ShopView, { shopMetadata } from '@/components/shop/ShopView';
  */
 const SHAPE = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
 
-export async function generateMetadata({ params }) {
+export async function generateMetadata({ params, searchParams }) {
   const { shop } = await params;
   if (!SHAPE.test(shop)) return { title: 'Not found' };
-  return shopMetadata(shop);
+  return shopMetadata(shop, pageOf(await searchParams));
 }
 
-export default async function ShopByHandle({ params }) {
+export default async function ShopByHandle({ params, searchParams }) {
   const { shop } = await params;
   // Not a slug at all - a typo, a probe, an old URL. The ordinary 404.
   if (!SHAPE.test(shop)) notFound();
-  return <ShopView handle={shop} />;
+  return <ShopView handle={shop} page={pageOf(await searchParams)} />;
 }

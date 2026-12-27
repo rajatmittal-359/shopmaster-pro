@@ -35,14 +35,61 @@
 /** Days a customer has to object to a delivery only the seller has claimed. */
 const SELF_DELIVERY_CONFIRM_DAYS = 3;
 
+/**
+ * The courier of ONE parcel (27 Dec 2026).
+ *
+ * The ids used to be read off the order. In a basket from two shops that made
+ * the first shop's courier the second shop's too: it could not book, could not
+ * cancel, and could not say it had delivered by hand. They belong to the
+ * parcel. The order's own copy is the answer only where there is one parcel, or
+ * where it names the same AWB (orders booked before the parcel kept them all).
+ */
+const courierOf = (order, fulfilment) => {
+  const f = fulfilment || {};
+  const mine = {
+    shippingProvider: f.shippingProvider && f.shippingProvider !== 'none' ? f.shippingProvider : null,
+    shippingAwb: f.awb || null,
+    shippingOrderId: f.shippingOrderId || null,
+    shippingShipmentId: f.shipmentId || null,
+  };
+  const onlyParcel = (order?.fulfilments || []).length <= 1;
+  const same = mine.shippingAwb ? mine.shippingAwb === order?.shippingAwb : onlyParcel;
+  if (!same) return mine;
+  for (const key of Object.keys(mine)) mine[key] = mine[key] || order?.[key] || null;
+  return mine;
+};
+
+/**
+ * A booking that stopped halfway: Shiprocket made the shipment and then no
+ * courier took it (an empty wallet, most often). There is no AWB, so nobody is
+ * coming. It read as "booked", and the parcel could then neither be booked
+ * again nor cancelled.
+ */
+const halfBooked = (courier) => Boolean(courier.shippingShipmentId && !courier.shippingAwb);
+
 /** A courier is carrying this parcel, so the courier is the one who knows. */
-const hasCourier = (order, fulfilment) =>
-  Boolean(
-    fulfilment?.awb ||
-      fulfilment?.shippingOrderId ||
-      order?.shippingAwb ||
-      order?.shippingOrderId
-  );
+const hasCourier = (order, fulfilment) => {
+  const courier = courierOf(order, fulfilment);
+  return Boolean(courier.shippingAwb || courier.shippingOrderId) && !halfBooked(courier);
+};
+
+/** The booking is over: nothing of it may stay on the parcel, or on the order if it was this one's. */
+const clearCourier = (order, fulfilment) => {
+  const was = courierOf(order, fulfilment);
+  Object.assign(fulfilment, {
+    shippedAt: null, awb: null, courierName: null, shippingProvider: 'none',
+    shipmentId: null, shippingOrderId: null, trackingUrl: null,
+    // Scans and an ETD belong to the booking that has just ended.
+    courierStatus: null, courierStatusAt: null, expectedDeliveryAt: null, scans: [],
+  });
+  const orders = (order.fulfilments || []).length <= 1 || (was.shippingAwb && was.shippingAwb === order.shippingAwb);
+  if (orders) {
+    Object.assign(order, {
+      shippingAwb: null, shippingOrderId: null, shippingShipmentId: null, shippingTrackingUrl: null,
+      trackingInfo: { courierName: null, trackingNumber: null, shippedDate: null },
+    });
+  }
+};
 
 /**
  * May this seller declare their own parcel delivered?
@@ -203,6 +250,9 @@ const customerMayDispute = (order) => {
 };
 
 module.exports = {
+  courierOf,
+  halfBooked,
+  clearCourier,
   customerMayDispute,
   SELF_DELIVERY_CONFIRM_DAYS,
   hasCourier,

@@ -196,7 +196,7 @@ describe('what cancelling refuses to do', () => {
   it('a SELLER cancelling their part of a shared basket still waits for the refund - a queued partial is a ledger nobody can read', async () => {
     const order = buildOrder();
     refunds.refundPayment = vi.fn(async () => {
-      throw new Error('gateway down');
+      throw Object.assign(new Error('refused'), { statusCode: 400, error: { description: 'The payment cannot be refunded' } });
     });
     const res = await cancelOrderFor(order, { by: 'seller', sellerId: SELLER_A, actorId: SELLER_A, reason: 'x' });
     expect(res.ok).toBe(false);

@@ -1,13 +1,13 @@
 const Cart = require("../models/Cart");
 const Order = require("../models/Order");
-const { priceOrder, markCouponUsed } = require("../utils/priceOrder");
+const { aboveShown, priceOrder, markCouponUsed } = require("../utils/priceOrder");
 const { effectivePrice } = require("../utils/discount");
 const {
   calculateShipping,
   getDeliveryOptions,
   priceDeliveryOption,
 } = require("../utils/shipping");
-const { releaseReservation, releaseExpiredForProduct } = require("../utils/reservation");
+const { releaseExpiredForProduct } = require("../utils/reservation");
 // The same constant payout settles against, so the promise made to the customer
 // and the moment a seller's money is released can never drift apart.
 const { RETURN_WINDOW_DAYS, returnWindowFor } = require("../utils/payout");
@@ -16,12 +16,12 @@ const Seller = require('../models/Seller');
 const { assignInvoiceNumbers, taxFor } = require('../utils/invoice');
 const metaCapi = require('../utils/metaCapi');
 const mongoose = require('mongoose'); 
+const { sendError } = require('../utils/apiError');
 const Address = require('../models/Address'); 
 const { applyInventoryChange } = require("./inventoryController");
 const { cancelOrderFor, canCancelOrder, cancellableItemIds } = require('../utils/cancelOrder');
 const { customerMayDispute } = require('../utils/deliveryTruth');
 const { orderForCustomer } = require('../utils/parcelView');
-const refunds = require('../utils/refund');
 const InventoryLog = require("../models/Inventory");
 
 // Imported as a module object rather than destructured so the Shiprocket call
@@ -89,6 +89,11 @@ const parseQuantity = (raw) => {
       if (!product || !product.isActive) {
         return res.status(404).json({ message: "Product not available" });
       }
+
+      // Said here, not only at checkout: nobody should fill in an address for
+      // something that cannot be bought (utils/vacation).
+      const shut = await require('../utils/vacation').firstOnBreak([product.sellerId]);
+      if (shut) return res.status(400).json({ message: shut.message.replace(/ Remove its items.*$/, '') });
 
       const itemIndex = cart.items.findIndex(
         (i) => i.productId.toString() === productId
@@ -306,6 +311,14 @@ exports.checkout = async (req, res) => {
       return res.status(400).json({ success: false, message: couponError });
     }
 
+    const totalAmount = Math.max(0, itemsTotal - discountTotal) + shippingCharges;
+    const changed = aboveShown(totalAmount, req.body.shownTotal);
+    if (changed) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(409).json({ success: false, totalChanged: true, message: changed });
+    }
+
     const order = await Order.create(
       [
         {
@@ -313,7 +326,7 @@ exports.checkout = async (req, res) => {
           items: orderItems,
           // Goods, less any discount, plus delivery. Delivery is never
           // discounted - it is money owed to a courier, not margin.
-          totalAmount: Math.max(0, itemsTotal - discountTotal) + shippingCharges,
+          totalAmount,
           couponCode: coupon?.code || null,
           discountAmount: discountTotal,
           discountFundedBy: coupon?.fundedBy || null,
@@ -664,131 +677,34 @@ exports.cancelOrder = async (req, res) => {
 };
 
 
+/**
+ * One item off an order that has not left the shop.
+ *
+ * It goes through the same road as every other cancel (27 Dec 2026). This was
+ * a second copy of it, and the copy had drifted: a refund the gateway refused
+ * was logged and forgotten while the customer read "Item cancelled", the
+ * delivery charge stayed with us when the only item went, the coupon's share
+ * was refunded on top, and the shop was never told to stop packing.
+ */
 exports.cancelOrderItem = async (req, res) => {
-  const session = await mongoose.startSession();
-  session.startTransaction();
-  
   try {
     const { orderId, itemId } = req.params;
-    const order = await Order.findOne({ 
-      _id: orderId, 
-      customerId: req.user._id 
-    }).session(session);
-    
-    if (!order) {
-      await session.abortTransaction();
-      return res.status(404).json({ message: 'Order not found' });
-    }
-    
-    if (!['pending', 'processing'].includes(order.status)) {
-      await session.abortTransaction();
-      return res.status(400).json({ 
-        message: 'Items can be cancelled only for pending/processing orders' 
-      });
-    }
-    
+    const order = await Order.findOne({ _id: orderId, customerId: req.user._id });
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+
     const item = order.items.id(itemId);
-    if (!item) {
-      await session.abortTransaction();
-      return res.status(404).json({ message: 'Order item not found' });
+    if (!item) return res.status(404).json({ message: 'Order item not found' });
+    if (item.status === 'cancelled') return res.status(400).json({ message: 'Item already cancelled' });
+    if (!cancellableItemIds(order).includes(String(item._id))) {
+      return res.status(400).json({ message: 'This item has already left the shop, so it can be returned after delivery but not cancelled.' });
     }
-    
-    if (item.status === 'cancelled') {
-      await session.abortTransaction();
-      return res.status(400).json({ message: 'Item already cancelled' });
-    }
-    
-    const refundAmount = item.price * item.quantity;
-    
-    // Give the units back - but only if this order ever took them.
-    //
-    // A prepaid order that has not been paid for never decremented stock; it
-    // only holds units. Restocking it inflated inventory out of nothing: a
-    // product with one unit became two after a single abandoned checkout.
-    // Releasing the hold is the correct undo, and it writes no inventory log
-    // because nothing permanent changed.
-    const consumedStock =
-      order.paymentMethod === 'cod' || order.reservationStatus === 'consumed';
 
-    if (consumedStock) {
-      const product = await Product.findById(item.productId).session(session);
-      const stockBefore = product.stock;
-      product.stock += item.quantity;
-      await product.save({ session });
+    const result = await cancelOrderFor(order, { by: 'customer', actorId: req.user._id, itemId });
+    if (!result.ok) return res.status(result.status || 400).json({ success: false, message: result.message });
 
-      await InventoryLog.create([{
-        productId: item.productId,
-        type: 'return',
-        quantity: item.quantity,
-        stockBefore,
-        stockAfter: product.stock,
-        orderId: order._id,
-        performedBy: req.user._id,
-      }], { session });
-    } else if (order.reservationStatus === 'held') {
-      await releaseReservation(order, session);
-    }
-    
-    if (order.paymentStatus === 'paid' && order.razorpayPaymentId) {
-      try {
-        // Every refund in the app goes through this one boundary - see
-        // utils/refund.js. It takes RUPEES; the paise conversion lives there.
-        const refund = await refunds.refundPayment(
-          order.razorpayPaymentId,
-          refundAmount
-        );
-        
-        // Store refund info (you may want to track per-item refunds)
-        item.refundId = refund.id;
-        item.refundStatus = 'processing';
-        console.log(`Partial refund initiated: ${refund.id} for ₹${refundAmount}`);
-      } catch (refundErr) {
-        console.error('Partial refund failed:', refundErr.message);
-        // Continue with cancellation even if refund fails
-        // Admin can manually refund from Razorpay dashboard
-      }
-    }
-    
-    // Then update order
-    item.status = 'cancelled';
-    order.totalAmount -= refundAmount;
-    if (order.totalAmount < 0) order.totalAmount = 0;
-    
-    // A seller whose every line has been cancelled has nothing left to send,
-    // so their fulfilment is cancelled too. Once all of them are, the order
-    // derives to 'cancelled' on its own.
-    order.fulfilments.forEach((f) => {
-      const theirs = order.items.filter(
-        (it) => String(it.sellerId) === String(f.sellerId)
-      );
-      if (theirs.length && theirs.every((it) => it.status === 'cancelled')) {
-        f.status = 'cancelled';
-      }
-    });
-    
-    await order.save({ session });
-    await session.commitTransaction();
-    
-    res.json({ 
-      success: true, 
-      message: 'Order item cancelled', 
-      refundAmount: order.paymentStatus === 'paid' ? refundAmount : null,
-      order 
-    });
-  } catch (refundErr) {
-  console.error("Partial refund failed", refundErr.message);
-  // ✅ FIX: Stop item cancellation if refund fails
-  await session.abortTransaction();
-  return res.status(500).json({
-    success: false,
-    message: "Partial refund initiation failed. Please contact support.",
-    error: refundErr.message,
-    orderId: order._id,
-    itemId: itemId
-  });
-}
- finally {
-    session.endSession();
+    return res.json({ success: true, message: result.message, refundAmount: result.refundAmount, order: orderForCustomer(order) });
+  } catch (err) {
+    return sendError(res, err);
   }
 };
 
@@ -1150,8 +1066,10 @@ exports.previewTotals = async (req, res) => {
       return res.status(400).json({ success: false, message: "Cart is empty" });
     }
 
-    // total items amount
-    const itemsTotal = cart.totalAmount;
+    // At today's price, as priceOrder will charge it. The stored total is from
+    // the day the goods went in the basket, and a sale may have ended since.
+    const priceNow = (i) => effectivePrice(i.productId).price || i.price;
+    const itemsTotal = Math.round(cart.items.reduce((sum, i) => sum + (i.productId ? priceNow(i) * i.quantity : 0), 0) * 100) / 100;
 
     const isCOD = paymentMethod === "cod";
 
@@ -1185,7 +1103,7 @@ exports.previewTotals = async (req, res) => {
         return {
           productId: i.productId?._id || i.productId,
           name: i.productId?.name,
-          price: i.price,
+          price: i.productId ? priceNow(i) : i.price,
           quantity: i.quantity,
           returnMode: mode,
           returnLabel: mode ? MODE_LABEL[mode].en : null,

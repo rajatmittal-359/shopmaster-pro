@@ -34,6 +34,9 @@ on:
     - cron: '45 */2 * * *'
     # 03:30 UTC is 09:00 IST - morning in Jaipur, when a seller can act on it.
     - cron: '30 3 * * *'
+    # Daily 04:15 UTC = 09:45 IST - orders a shop has not sent (jobs/lateOrders):
+    # reminder, warning, and after the rulebook's days the cancel with money back.
+    - cron: '15 4 * * *'
     # Monday 03:35 UTC = 09:05 IST - the week's three things for every seller
     # (plan 2.25), five minutes after the low-stock alert so the two land together.
     - cron: '35 3 * * 1'
@@ -52,6 +55,8 @@ on:
     # that turns "released" into a payout somebody can actually transfer, so the
     # schedule belongs to the system rather than to anyone's memory.
     - cron: '0 4 * * 2'
+    # Saturday 02:30 UTC = 08:00 IST - the admin's week in one mail (jobs/weeklyDigest).
+    - cron: '30 2 * * 6'
     # Sunday 22:00 UTC = 03:30 IST Monday - the quiet hour. Re-embeds products
     # that changed (plan 2.17) and, when the secrets exist, the knowledge base.
     - cron: '0 22 * * 0'
@@ -66,7 +71,7 @@ on:
         required: true
         default: reconcile
         type: choice
-        options: [reconcile, refunds, low-stock, growth-note, catalogue-sweep, cart-reminder, market-brief, backfill-listings, vectors, eval]
+        options: [reconcile, refunds, late-orders, low-stock, growth-note, catalogue-sweep, cart-reminder, weekly-digest, market-brief, backfill-listings, vectors, eval]
 
 env:
   # The production API behind Caddy on the Lightsail box (cutover 20 Sep 2026).
@@ -87,6 +92,8 @@ jobs:
             echo "name=refunds" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "30 3 * * *" ]; then
             echo "name=low-stock" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "15 4 * * *" ]; then
+            echo "name=late-orders" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "35 3 * * 1" ]; then
             echo "name=growth-note" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "35 3 * * 4" ]; then
@@ -95,6 +102,8 @@ jobs:
             echo "name=cart-reminder" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "0 4 * * 2" ]; then
             echo "name=raise-payouts" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "30 2 * * 6" ]; then
+            echo "name=weekly-digest" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "15 3 * * 1" ]; then
             echo "name=market-brief" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "0 22 * * 0" ]; then

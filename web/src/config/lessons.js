@@ -51,7 +51,7 @@ export const LESSONS = {
       when: 'जब "वापसी" वाला मेल आए',
       steps: [
         ['घबराएँ नहीं - 7 दिन में वापसी ग्राहक का हक़ है, हर बड़ी साइट पर।', 'मेल में कारण लिखा होगा।'],
-        ['अभी कुछ नहीं करना। पिकअप अपने आप बुक होता है, राइडर ग्राहक से ले आएगा।', ''],
+        ['ऑर्डर खोलें और "Book the pickup" दबाएँ - फिर राइडर ग्राहक से सामान ले आएगा।', 'यह खुद बुक नहीं होता: जब तक आप नहीं दबाएँगे, राइडर नहीं जाएगा।'],
         ['सामान आपके पास पहुँचे तो खोलकर देखें - वही है, सही हालत में?', ''],
         ['ऑर्डर पेज पर "Received" दबाएँ - पैसा ग्राहक को अपने आप लौट जाएगा।', 'अगर ग्राहक ने बदली माँगी है तो नया पीस भेजें - वह मुफ़्त जाता है।'],
         ['अगर सामान गलत या इस्तेमाल किया हुआ आए, तो "Refuse it" - फोटो के साथ। एडमिन देखेगा।', ''],
@@ -142,7 +142,7 @@ export const LESSONS = {
       when: 'When the "Return requested" mail arrives',
       steps: [
         ['Do not worry - a 7-day return is the customer’s right on every big site.', 'The reason is in the mail.'],
-        ['Nothing to do yet. The pickup books itself; the rider collects from the customer.', ''],
+        ['Open the order and press "Book the pickup" - the rider then collects it from the customer.', 'It does not book by itself: no rider goes until you press it.'],
         ['When it reaches you, open it - same item, good condition?', ''],
         ['Press "Received" on the order - the refund goes back automatically.', 'If they asked for an exchange, send the new piece - it ships free.'],
         ['Wrong or used item? "Refuse it", with photos. An admin looks.', ''],

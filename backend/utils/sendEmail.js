@@ -66,7 +66,9 @@ const sendEmail = async ({ to, subject, text, html }) => {
 
   // Brevo requires htmlContent (or a template). Every caller here sends HTML,
   // but a text-only caller must not fail silently, so the text is wrapped.
-  const htmlContent = html || `<p>${text || ''}</p>`;
+  // Escaped: a text mail carries names and reasons people typed, not markup.
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const htmlContent = html || `<p style="white-space:pre-line">${esc(text)}</p>`;
 
   let response;
   try {
@@ -98,7 +100,8 @@ const sendEmail = async ({ to, subject, text, html }) => {
     throw new Error(`Email rejected (HTTP ${response.status}): ${detail}`);
   }
 
-  console.log('Email sent:', to);
+  // Enough to follow one mail through the log, not enough to write to its owner.
+  console.log('Email sent:', String(to).replace(/[^@\s]+(?=@)/g, (name) => `${name[0]}***`));
 };
 
 module.exports = sendEmail;

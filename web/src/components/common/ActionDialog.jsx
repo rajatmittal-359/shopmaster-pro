@@ -51,6 +51,8 @@ export default function ActionDialog({
   reasons = [],
   /** When true the action cannot proceed without a reason. */
   requireReason = false,
+  /** The shortest reason the API takes, where that is more than the usual three letters. */
+  minReason = 3,
   confirmLabel,
   destructive = false,
   busy = false,
@@ -72,6 +74,21 @@ export default function ActionDialog({
   const [chosen, setChosen] = useState('');
   const [text, setText] = useState('');
 
+  /*
+   * Empty every time it opens (27 Dec 2026). A page closes this by changing
+   * `open`, which never ran `close` below, so the reason given for one shop
+   * was still chosen, with nothing ticked, when the next was asked about -
+   * and that reason is mailed to them.
+   */
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setChosen('');
+      setText('');
+    }
+  }
+
   const OTHER = 'Something else';
   const needsText = chosen === OTHER || (reasons.length === 0 && askReason);
   const reason = needsText
@@ -79,7 +96,7 @@ export default function ActionDialog({
     : text.trim() && detailsLabel
       ? `${chosen} - ${text.trim()}`
       : chosen;
-  const blocked = requireReason && reason.length < 3;
+  const blocked = requireReason && reason.length < minReason;
 
   const close = () => {
     setChosen('');

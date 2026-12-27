@@ -54,8 +54,9 @@ const seed = ({ seller = FULL_SELLER, products = [], rating = [] } = {}) => {
   Seller.findOne = vi.fn(() => ({
     select: () => ({ lean: async () => (seller ? { ...seller } : null) }),
   }));
+  const from = (n) => ({ skip: from, limit: (max) => ({ lean: async () => products.slice(n, n + max) }) });
   Product.find = vi.fn(() => ({
-    select: () => ({ sort: () => ({ limit: () => ({ lean: async () => products }) }) }),
+    select: () => ({ sort: () => from(0) }),
   }));
   Product.countDocuments = vi.fn(async () => products.length);
   Product.aggregate = vi.fn(async () => rating);
@@ -77,6 +78,45 @@ afterEach(() => {
   Product.countDocuments = originals.count;
   Product.aggregate = originals.aggregate;
   Category.getBrowsableIds = originals.browsable;
+});
+
+describe('every product can be reached from the shop page', () => {
+  /*
+   * The page said "33 products" and showed 24, with no way to the other nine
+   * (27 Dec 2026).
+   */
+  const shelf = Array.from({ length: 33 }, (_, i) => ({ _id: `p${i + 1}`, name: `Piece ${i + 1}` }));
+  const ids = async (query = '') => {
+    const res = await request(app).get(`/api/public/sellers/${USER_ID}${query}`);
+    expect(res.status).toBe(200);
+    return { ids: res.body.products.map((p) => p._id), ...res.body };
+  };
+
+  it('gives the rest on page 2, and says how many pages there are', async () => {
+    seed({ products: shelf });
+    const one = await ids();
+    const two = await ids('?page=2');
+    expect(one.ids).toHaveLength(24);
+    expect(one).toMatchObject({ totalPages: 2, currentPage: 1 });
+    expect(two).toMatchObject({ totalPages: 2, currentPage: 2 });
+    expect([...one.ids, ...two.ids]).toEqual(shelf.map((p) => p._id));
+  });
+
+  it('a page number that is not one is page 1', async () => {
+    seed({ products: shelf });
+    for (const bad of ['0', '-3', '2.5', 'abc', '1e999']) expect((await ids(`?page=${bad}`)).currentPage).toBe(1);
+  });
+
+  it('the page draws the pager, and the pager stays in this shop', async () => {
+    const { readFileSync } = await import('fs');
+    const read = (f) => readFileSync(new URL(`../../web/src/${f}`, import.meta.url), 'utf8');
+    expect(read('components/shop/ShopView.jsx')).toMatch(/<Pagination /);
+    for (const f of ['app/[shop]/page.js', 'app/sellers/[id]/page.js']) expect(read(f)).toMatch(/searchParams/);
+    const { shopPageHref } = await import('../../web/src/lib/shopSchema.js');
+    expect(shopPageHref({ id: 'u1', slug: 'meera' }, 2)).toBe('/meera?page=2');
+    expect(shopPageHref({ id: 'u1', slug: 'meera' }, 1)).toBe('/meera');
+    expect(shopPageHref({ id: 'u1' }, 3)).toBe('/sellers/u1?page=3');
+  });
 });
 
 describe('what a shopper is told', () => {
@@ -229,7 +269,7 @@ describe('the fields the product card needs', () => {
     Product.find = vi.fn(() => ({
       select: (fields) => {
         asked = fields;
-        return { sort: () => ({ limit: () => ({ lean: async () => [] }) }) };
+        return { sort: () => ({ skip: () => ({ limit: () => ({ lean: async () => [] }) }) }) };
       },
     }));
     await request(app).get(`/api/public/sellers/${USER_ID}`);

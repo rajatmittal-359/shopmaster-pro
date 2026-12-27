@@ -80,6 +80,24 @@ describe('the marketplace feeds', () => {
     expect(res.text).not.toMatch(/seller_name/);
   });
 
+  /*
+   * The hidden-shop filter was added on 13 Sep and lost on 23 Sep, when the
+   * two feeds replaced `filter.sellerId` whole. Google then advertised a
+   * suspended shop's goods and landed the shopper on "not found".
+   */
+  it('a suspended shop, and one on a break, is in neither feed', async () => {
+    const CLOSED = '6a93cf88fbb4f39f4a6d5699';
+    const hidden = require('../utils/hiddenSellers');
+    const spy = vi.spyOn(hidden, 'hiddenSellerIds').mockResolvedValue([CLOSED]);
+    await request(app).get('/api/feed/google-sellers.xml');
+    expect(lastFilter.sellerId.$nin.map(String).sort()).toEqual([HOUSE, CLOSED].sort());
+
+    // The house shop's own break empties the house feed.
+    spy.mockResolvedValue([HOUSE]);
+    await request(app).get('/api/feed/google.xml');
+    expect(lastFilter.sellerId).toEqual({ $in: [] });
+  });
+
   it('both feeds are XML the fetcher can read', async () => {
     for (const path of ['/api/feed/google.xml', '/api/feed/google-sellers.xml']) {
       const res = await request(app).get(path);

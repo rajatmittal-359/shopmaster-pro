@@ -86,3 +86,54 @@ describe('the API: what "Save for later" and "List it" actually do', () => {
     expect(String(res.body.message)).toMatch(/categor/i);
   });
 });
+
+describe('a draft cannot slip into the shop by the side door', () => {
+  /*
+   * "Show in shop" sends only `isActive: true`. On a draft that switched the
+   * listing on while every rule still thought it was a draft: no description,
+   * a price above the MRP, and it was on sale (27 Dec 2026).
+   */
+  const patch = async (product, body) => {
+    vi.spyOn(product, 'save').mockResolvedValue(product);
+    vi.spyOn(product, 'populate').mockResolvedValue(product);
+    vi.spyOn(Product, 'findOne').mockResolvedValue(product);
+    vi.spyOn(Seller, 'findOne').mockImplementation(() => chainableQuery({ application: { gstMode: 'none' } }));
+    vi.spyOn(require('../utils/listingTemplate'), 'applyAttributes').mockResolvedValue({});
+    const res = { code: 200, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+    await require('../controllers/sellerController').updateProduct({ params: { productId: 'p1' }, user: { _id: SELLER, id: SELLER }, body }, res);
+    return res;
+  };
+  const draftOf = (over = {}) => new Product({ name: 'Adhoora haar', sellerId: SELLER, status: 'draft', isActive: false, price: 900, mrp: 500, stock: 1, ...over });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('"Show in shop" on a draft is refused, and says what to do', async () => {
+    const draft = draftOf();
+    const res = await patch(draft, { isActive: true });
+    expect(res.code).toBe(400);
+    expect(res.body.message).toMatch(/draft.*List it/i);
+    expect(draft.isActive).toBe(false);
+    expect(draft.save).not.toHaveBeenCalled();
+  });
+
+  it('hiding one that already slipped through still works', async () => {
+    const draft = draftOf({ isActive: true });
+    expect((await patch(draft, { isActive: false })).code).toBe(200);
+    expect(draft.isActive).toBe(false);
+  });
+
+  it('a finished listing is shown and hidden as before', async () => {
+    const live = draftOf({ status: 'active' });
+    expect((await patch(live, { isActive: true })).code).toBe(200);
+    expect(live.isActive).toBe(true);
+  });
+
+  it('"List it" checks the category the draft was saved with, though the body does not repeat it', async () => {
+    // A draft is saved without the category check, so a heading could be on it.
+    vi.spyOn(Category, 'findById').mockImplementation(() => chainableQuery(null));
+    const draft = draftOf({ category: '6a93cf86fbb4f39f4a6d55dc', price: 400 });
+    const res = await patch(draft, { status: 'active' });
+    expect(res.code).toBe(400);
+    expect(String(res.body.message)).toMatch(/categor/i);
+    expect(draft.save).not.toHaveBeenCalled();
+  });
+});

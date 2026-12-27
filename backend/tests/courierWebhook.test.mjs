@@ -265,3 +265,16 @@ describe('always answering 200', () => {
     expect(res.status).toBe(200);
   });
 });
+
+describe('an update with no AWB in a two-shop basket', () => {
+  it('moves the parcel its reference names, never the first by default', async () => {
+    order.shippingAwb = null;
+    order.fulfilments = [{ ...order.fulfilments[0], awb: null }, { ...order.fulfilments[0], awb: null, sellerId: new mongoose.Types.ObjectId() }];
+    await post({ channel_order_id: 'SMP-TEST-TRACK-S2-R2', current_status: 'DELIVERED' });
+    expect(Order.findOne.mock.calls[0][0]).toEqual({ orderNumber: 'SMP-TEST-TRACK' });
+    expect(order.fulfilments.map((f) => f.status)).toEqual(['shipped', 'delivered']);
+    order.fulfilments[1].status = 'shipped';
+    await post({ channel_order_id: 'SMP-TEST-TRACK', current_status: 'DELIVERED' });
+    expect(order.fulfilments.map((f) => f.status)).toEqual(['shipped', 'shipped']);
+  });
+});

@@ -3,6 +3,7 @@ const refunds = require('./refund');
 // a destructured copy binds the real function forever. Same reason as
 // utils/cancelOrder.js.
 const inventory = require('../controllers/inventoryController');
+const money = require('./orderMoney');
 
 /**
  * Closing out a return: the goods are back, or the return is refused.
@@ -51,7 +52,10 @@ const settleable = (order, sellerId) =>
  * @param {boolean} [opts.restock=true]  whether the goods are genuinely back
  * @returns {Promise<{ok: boolean, status?: number, message: string}>}
  */
-const receiveReturn = async (order, { by, actorId, sellerId, parcels: given, restock = true }) => {
+const receiveReturn = (order, opts) => require('./orderClaim').withClaim(order, () => receiveHeldReturn(order, opts));
+
+/** The work itself, with the order held (utils/orderClaim): one return, one refund. */
+const receiveHeldReturn = async (order, { by, actorId, sellerId, parcels: given, restock = true }) => {
   /*
    * `given` is how an ADMIN settling a dispute gets in.
    *
@@ -96,7 +100,16 @@ const receiveReturn = async (order, { by, actorId, sellerId, parcels: given, res
     );
   };
 
-  const lines = linesOf(refundParcels);
+  const back = linesOf(refundParcels);
+  // One shop's return can be settled while the dispute on it is still open, and
+  // the ruling then names both shops' parcels: only what is still owed is paid.
+  const lines = back.filter((l) => !money.isGiven(l));
+
+  // Already given back, or in the queue to be: a second "received" (a dispute
+  // decided twice) must not send it again, nor ask the admin to send it by hand.
+  if (back.length && (!lines.length || order.paymentStatus === 'refunded' || order.refundStatus === 'queued')) {
+    return { ok: false, status: 409, message: 'The refund for this return has already been raised.' };
+  }
   const replacementLines = linesOf(replacementParcels);
 
   if (
@@ -115,12 +128,10 @@ const receiveReturn = async (order, { by, actorId, sellerId, parcels: given, res
    * that purchase - they asked for the item, not the money - so refunding it
    * would pay them out and still owe them a parcel.
    */
-  const liveLines = order.items.filter((i) => i.status !== 'cancelled');
-  const isPartial = lines.length < liveLines.length;
+  const last = money.isLast(order, lines);
 
-  const refundAmount = isPartial
-    ? lines.reduce((sum, i) => sum + i.price * i.quantity, 0)
-    : order.totalAmount;
+  // Less the coupon's share, and never more than is left (utils/orderMoney).
+  let refundAmount = lines.length ? money.refundFor(order, lines) : 0;
 
   /*
    * Whether money actually moved.
@@ -136,12 +147,16 @@ const receiveReturn = async (order, { by, actorId, sellerId, parcels: given, res
    * was still owed every rupee, with nobody assigned to send it.
    */
   let refundRaised = false;
+  let refundQueued = false;
+  let sent = null;
+  const nothingToSend = refundAmount < refunds.MIN_REFUND;
 
   // ---- refund first, and abort if it fails --------------------------------
   // Same order as a cancellation: goods marked back with no refund raised is
   // the one state with nothing left to retry from.
   if (
     refundParcels.length &&
+    !nothingToSend &&
     order.paymentStatus === 'paid' &&
     order.paymentMethod === 'razorpay'
   ) {
@@ -155,46 +170,40 @@ const receiveReturn = async (order, { by, actorId, sellerId, parcels: given, res
     }
 
     try {
-      const refund = await refunds.refundPayment(order.razorpayPaymentId, refundAmount);
+      sent = await refunds.raise(order, lines, refundAmount, { whole: last });
+      refundAmount = sent.amount;
 
-      order.refundId = refund.id;
-      order.refundStatus = 'processing';
+      order.refundId = sent.id;
+      order.refundStatus = sent.status;
       order.refundAmount = refundAmount;
       order.refundedAt = new Date();
-      if (!isPartial) order.paymentStatus = 'refunded';
+      if (last) order.paymentStatus = 'refunded';
+      else money.stampRefund(lines, { id: sent.id, status: sent.status, at: order.refundedAt }, refundAmount);
       refundRaised = true;
     } catch (refundErr) {
-      console.error('Return refund failed for', order.orderNumber, '-', refundErr.message);
-      return {
-        ok: false,
-        status: 500,
-        message:
-          'The refund could not be started, so nothing has been changed. Please try again shortly.',
-      };
-    }
-  }
-
-  /* ---- the goods are genuinely back, so now the stock is real -------------
-   *
-   * REFUNDED lines only. An item coming back to be EXCHANGED is coming back
-   * because something is wrong with it, so counting it in as sellable would put
-   * a broken piece on the shelf - and the replacement going out takes a good
-   * one off it, so the two would cancel out and the shop's stock figure would
-   * never notice it had lost an item.
-   *
-   * A seller who inspects it and finds it perfectly sellable can put it back
-   * with an ordinary stock adjustment, which is a decision made by somebody who
-   * has the thing in their hand rather than by this function.
-   */
-  if (restock) {
-    for (const item of lines) {
-      await inventory.applyInventoryChange({
-        productId: item.productId,
-        quantity: item.quantity,
-        type: 'return',
-        orderId: order._id,
-        performedBy: actorId,
-      });
+      if (refundErr.clash) return { ok: false, status: 409, message: 'A refund on this order is still being confirmed with Razorpay. Nothing has been changed; please try again in a few hours.' };
+      const rq = require('./refundQueue');
+      const why = rq.describe(refundErr);
+      console.error('Return refund failed for', order.orderNumber, '-', why);
+      /*
+       * Razorpay has no settled balance yet, or never answered. The goods ARE
+       * back, so the return is recorded and the refund owed in the same queue a
+       * cancellation uses (27 Dec 2026) - it used to be refused, and the seller
+       * pressed the button for days while the customer waited. Any other clear
+       * no still changes nothing.
+       */
+      if (refunds.refused(refundErr) && !rq.isBalanceError(refundErr)) {
+        return {
+          ok: false,
+          status: 500,
+          message:
+            'The refund could not be started, so nothing has been changed. Please try again shortly.',
+        };
+      }
+      if (!last) rq.queueLines(order, lines, refundAmount, refundErr);
+      else rq.queue(order, refundAmount, refundErr);
+      refundQueued = true;
+      setImmediate(() => require('./notify').notifyAdmins({ category: 'orders', title: `Refund queued · ${order.orderNumber} · ₹${refundAmount}`, body: `The return is back; the refund could not be raised yet. ${require('./refundQueue').BY_ITSELF} Razorpay: ${String(why).slice(0, 220)}`, url: `/admin/orders/${order._id}`, tag: `refund-queued-${order._id}` }).catch(() => {}));
     }
   }
 
@@ -223,7 +232,51 @@ const receiveReturn = async (order, { by, actorId, sellerId, parcels: given, res
     f.status = 'processing';
   }
 
-  await order.save();
+  // Cash cannot be sent back down a wire: somebody transfers it, and until they
+  // have, it is owed. Written on the lines so the admin's list keeps showing it.
+  if (refundParcels.length && !refundRaised && !refundQueued && !nothingToSend) {
+    money.stampRefund(lines, { status: 'owed' }, refundAmount);
+    const cashAtShop = refundParcels.some((f) => f.cashWithSeller);
+    setImmediate(() => require('./notify').notifyAdmins({ category: 'orders', title: `Refund to send by hand · ${order.orderNumber} · ₹${refundAmount}`, body: `The return is back and there is no online payment to reverse. Ask the customer for their bank or UPI details, transfer it, then record it on the order.${cashAtShop ? ' The shop delivered this itself and holds the cash, so ask the shop for it.' : ''}`, url: `/admin/orders/${order._id}`, tag: `refund-owed-${order._id}` }).catch(() => {}));
+  }
+
+  await (sent ? refunds.saveAfterRefund(order, sent) : order.save());
+  for (const f of refundParcels) {
+    if (f.cashWithSeller) await require('./sellerCharges').dropHandCodCharge(order, f.sellerId);
+  }
+
+  /* ---- the goods are genuinely back, so now the stock is real -------------
+   *
+   * REFUNDED lines only. An item coming back to be EXCHANGED is coming back
+   * because something is wrong with it, so counting it in as sellable would put
+   * a broken piece on the shelf - and the replacement going out takes a good
+   * one off it, so the two would cancel out and the shop's stock figure would
+   * never notice it had lost an item.
+   *
+   * A seller who inspects it and finds it perfectly sellable can put it back
+   * with an ordinary stock adjustment, which is a decision made by somebody who
+   * has the thing in their hand rather than by this function.
+   *
+   * After the save (27 Dec 2026): the refund has gone out by now. A product that
+   * could not be restocked used to throw here with the order still unsaved, and
+   * pressing the button again asked Razorpay for the money a second time.
+   */
+  if (restock) {
+    for (const item of lines) {
+      try {
+        await inventory.applyInventoryChange({
+          productId: item.productId,
+          quantity: item.quantity,
+          type: 'return',
+          orderId: order._id,
+          performedBy: actorId,
+        });
+      } catch (err) {
+        console.error('return: stock not put back for', order.orderNumber, '-', err.message);
+        setImmediate(() => require('./notify').notifyAdmins({ category: 'orders', title: `Stock not put back · ${order.orderNumber}`, body: `${item.name || 'An item'} × ${item.quantity} came back but its stock could not be raised: ${err.message}. Set it by hand.`, url: `/admin/orders/${order._id}`, tag: `restock-failed-${order._id}-${item._id}` }).catch(() => {}));
+      }
+    }
+  }
 
   if (!refundParcels.length) {
     return {
@@ -233,12 +286,20 @@ const receiveReturn = async (order, { by, actorId, sellerId, parcels: given, res
     };
   }
 
+  if (nothingToSend) {
+    return { ok: true, refundRaised: false, message: 'Return received. A coupon had paid for this in full, so there is no money to send back.' };
+  }
+
+  if (refundQueued) {
+    return { ok: true, refundRaised: false, refundQueued: true, message: `Return received. The refund of ₹${refundAmount} is queued and is sent by itself as soon as Razorpay can raise it.` };
+  }
+
   if (!refundRaised) {
     /*
      * Nothing was sent back automatically. Say so plainly and say who has to
      * act, rather than reporting a success that leaves the customer unpaid.
      */
-    const owed = isPartial ? refundAmount : order.totalAmount;
+    const owed = refundAmount;
     return {
       ok: true,
       refundRaised: false,

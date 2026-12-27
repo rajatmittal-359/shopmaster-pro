@@ -42,6 +42,7 @@ export default function SellerOrderDetail({ orderId }) {
   const [order, setOrder] = useState(null);
   const [state, setState] = useState({ status: 'loading' });
   const [booking, setBooking] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   const t = useT();
   /* Fair Returns (plan §4.39): the seller's evidence, one tap each. */
   const [proof, setProof] = useState([]);
@@ -71,15 +72,25 @@ export default function SellerOrderDetail({ orderId }) {
     };
   }, [orderId]);
 
+  /*
+   * Answers true only when the server took it (27 Dec 2026). It used to
+   * swallow the failure, and the caller's next line emptied the box - so one
+   * dropped request ate a seller's side of a dispute, photos and all, inside
+   * a 72-hour clock. A reload that fails afterwards is not a failed save.
+   */
   const act = async (path, body, method = 'POST') => {
     setState({ status: 'working' });
     try {
       await authedFetch(`/seller/orders/${orderId}${path}`, { method, body });
-      await load();
     } catch (err) {
       setState({ status: 'error', message: err.message });
+      return false;
     }
+    await load().catch((err) => setState({ status: 'error', message: err.message }));
+    return true;
   };
+  // Beside the button that failed: the line at the top of the page is off screen from here.
+  const failed = state.status === 'error' && <p className="text-xs text-destructive">{state.message}</p>;
 
   if (state.status === 'loading') {
     return (
@@ -255,9 +266,10 @@ export default function SellerOrderDetail({ orderId }) {
                       <Textarea rows={3} value={reply.note} onChange={(e) => setReply({ ...reply, note: e.target.value })} placeholder={t('e.g. Packed on the 6th with the tag on, courier collected the same day; delivery photo shows the parcel at the door.')} />
                       <PhotoPicker value={reply.photos} onChange={(photos) => setReply({ ...reply, photos })} max={3} label={t('Photo')} />
                       <div className="flex gap-2">
-                        <Button size="sm" disabled={state.status === 'working' || reply.note.trim().length < 5} onClick={async () => { await act('/dispute/respond', { note: reply.note, photos: reply.photos }); setReply({ open: false, note: '', photos: [] }); }}>{t('Send to the admin')}</Button>
+                        <Button size="sm" disabled={state.status === 'working' || reply.note.trim().length < 5} onClick={async () => { if (await act('/dispute/respond', { note: reply.note, photos: reply.photos })) setReply({ open: false, note: '', photos: [] }); }}>{t('Send to the admin')}</Button>
                         <Button size="sm" variant="ghost" onClick={() => setReply({ open: false, note: '', photos: [] })}>{t('Not now')}</Button>
                       </div>
+                      {failed}
                     </div>
                   )}
                 </div>
@@ -271,12 +283,23 @@ export default function SellerOrderDetail({ orderId }) {
           <div className="mt-3 flex flex-wrap gap-2">
             {order.returnStage === 'requested' && !order.returnNeedsApproval && (
               <Button size="sm" onClick={() => act('/return', { action: 'pickup' })}>
-                Book the pickup
+                {t('Book the pickup')}
               </Button>
             )}
             {['requested', 'picked'].includes(order.returnStage) && !order.receiptCheck && !receipt.open && (
               <Button variant="outline" size="sm" onClick={() => setReceipt({ ...receipt, open: true })}>
                 {t('It came back - check it')}
+              </Button>
+            )}
+            {/*
+              Lost with the old app on 26 Sep and back on 27 Dec 2026. Without
+              it an exchange stopped half way: the shop had the old piece, the
+              customer had nothing, and the payout stayed held for good. Asked
+              first, because it books a courier.
+            */}
+            {order.replacementStage === 'due' && (
+              <Button size="sm" disabled={state.status === 'working'} onClick={() => setReplacing(true)}>
+                {t('Send the replacement')}
               </Button>
             )}
           </div>
@@ -308,9 +331,10 @@ export default function SellerOrderDetail({ orderId }) {
                 </>
               )}
               <div className="flex gap-2">
-                <Button size="sm" disabled={state.status === 'working' || receipt.ok === null || (receipt.ok === false && (receipt.photos.length === 0 || receipt.note.trim().length < 5))} onClick={async () => { await act('/receipt-check', { ok: receipt.ok, photos: receipt.photos, note: receipt.note }); setReceipt({ open: false, ok: null, photos: [], note: '' }); }}>{t('Record it')}</Button>
+                <Button size="sm" disabled={state.status === 'working' || receipt.ok === null || (receipt.ok === false && (receipt.photos.length === 0 || receipt.note.trim().length < 5))} onClick={async () => { if (await act('/receipt-check', { ok: receipt.ok, photos: receipt.photos, note: receipt.note })) setReceipt({ open: false, ok: null, photos: [], note: '' }); }}>{t('Record it')}</Button>
                 <Button size="sm" variant="ghost" onClick={() => setReceipt({ open: false, ok: null, photos: [], note: '' })}>{t('Not now')}</Button>
               </div>
+              {failed}
             </div>
           )}
         </section>
@@ -373,7 +397,7 @@ export default function SellerOrderDetail({ orderId }) {
                   />
                 </label>
                 {proof.length > 0 && (
-                  <Button size="sm" disabled={state.status === 'working'} onClick={async () => { await act('/pack-proof', { imageDataUrl: proof[0] }); setProof([]); }}>{t('Save pack proof')}</Button>
+                  <Button size="sm" disabled={state.status === 'working'} onClick={async () => { if (await act('/pack-proof', { imageDataUrl: proof[0] })) setProof([]); }}>{t('Save pack proof')}</Button>
                 )}
               </div>
             </>
@@ -448,6 +472,18 @@ export default function SellerOrderDetail({ orderId }) {
         onConfirm={() => {
           setBooking(false);
           act('/ship');
+        }}
+      />
+      <ActionDialog
+        open={replacing}
+        onOpenChange={setReplacing}
+        title={t('Send the replacement')}
+        description={t('A courier is booked for the new piece and the cost comes out of the Shiprocket wallet. The customer pays nothing. Have it packed before you press this.')}
+        confirmLabel={t('Send the replacement')}
+        busy={state.status === 'working'}
+        onConfirm={() => {
+          setReplacing(false);
+          act('/return', { action: 'replace' });
         }}
       />
     </div>

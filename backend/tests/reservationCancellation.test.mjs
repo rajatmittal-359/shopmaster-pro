@@ -91,6 +91,8 @@ beforeEach(() => {
   productSaves = [];
 
   mongoose.startSession = vi.fn(async () => fakeSession());
+  // A paid order's cancel raises a refund; the gateway is never really called.
+  vi.spyOn(require('../utils/refund'), 'refundPayment').mockResolvedValue({ id: 'rfnd_TEST' });
 
   User.findById = vi.fn((id) =>
     chainableQuery({
@@ -204,7 +206,7 @@ describe('cancelling an order that really did consume stock', () => {
   });
 
   it('restocks a prepaid order whose hold already became a sale', async () => {
-    orderDoc = buildOrder({ paymentStatus: 'paid', reservationStatus: 'consumed' });
+    orderDoc = buildOrder({ paymentStatus: 'paid', razorpayPaymentId: 'pay_TEST', reservationStatus: 'consumed' });
     Order.findOne = vi.fn(() => chainableQuery(orderDoc));
 
     await cancelItem();
@@ -215,7 +217,7 @@ describe('cancelling an order that really did consume stock', () => {
   });
 
   it('never touches reserved when restocking a consumed order', async () => {
-    orderDoc = buildOrder({ paymentStatus: 'paid', reservationStatus: 'consumed' });
+    orderDoc = buildOrder({ paymentStatus: 'paid', razorpayPaymentId: 'pay_TEST', reservationStatus: 'consumed' });
     Order.findOne = vi.fn(() => chainableQuery(orderDoc));
 
     await cancelItem();

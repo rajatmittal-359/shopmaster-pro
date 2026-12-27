@@ -59,6 +59,13 @@ router.get('/orders/:orderId', getOrderById);
 // orders and do nothing about them.
 router.post('/orders/:orderId/cancel', require('../controllers/adminController').cancelOrderAsAdmin);
 
+// Booking the courier for a shop that packed the parcel and cannot press it.
+// It spends the courier wallet, so the password is asked again.
+router.post('/orders/:orderId/ship', requireRecentAuth, require('../controllers/adminController').shipOrderAsAdmin);
+
+// A refund sent from a bank app, recorded with its reference.
+router.post('/orders/:orderId/refund-sent', requireRecentAuth, require('../controllers/adminController').markRefundSent);
+
 // The referee. Somebody has to be able to decide when a customer and a seller
 // disagree about what happened, and to be seen to have decided.
 router.post(

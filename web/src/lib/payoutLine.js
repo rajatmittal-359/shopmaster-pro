@@ -18,6 +18,9 @@ export function payoutLine(payout, t, when) {
   switch (payout.state) {
     case 'paid':
       return t('Paid out');
+    // The shop carried it and took the cash, so there is nothing for us to send it.
+    case 'with_you':
+      return t('You have the cash for this order, so there is no payout to come. Any commission on it comes off a later payout.');
     case 'blocked':
       return t('Payout on hold - {reason}', { reason: t(payout.blockedReason || 'Waiting on this order.') });
     case 'holding':

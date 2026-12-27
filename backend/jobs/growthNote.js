@@ -58,6 +58,7 @@ const gatherFor = async (seller) => {
 
 const render = (seller, three) => {
   const SITE = frontendUrl();
+  const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const lines = three.map((s, i) => `${i + 1}. ${s.title}${s.progress ? ` (${s.progress})` : ''}${s.minutes ? ` · ${s.minutes} min` : ''}`);
   const title = `This week, 3 things for ${seller.businessName || 'your shop'}`;
   const body = lines.join(' · ');
@@ -76,7 +77,7 @@ const render = (seller, three) => {
     text: `${title}\n\n${lines.join('\n')}\n\nOpen Grow: ${SITE}/seller/grow\n\nOne a day is plenty. Reply to this mail if something is unclear.`,
     html: `<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:600px;margin:0 auto;padding:8px 4px;font-size:16px;line-height:1.6;color:#1f2937">
       <h2 style="font-size:20px;margin:0 0 6px 0;color:#111827">This week, three things</h2>
-      <p style="margin:0 0 16px 0;color:#6b7280;font-size:14px">${seller.businessName || 'Your shop'} on ShopMaster Pro. Ten minutes each, one a day is plenty.</p>
+      <p style="margin:0 0 16px 0;color:#6b7280;font-size:14px">${esc(seller.businessName || 'Your shop')} on ShopMaster Pro. Ten minutes each, one a day is plenty.</p>
       <ol style="padding-left:20px;margin:0 0 16px 0">${li}</ol>
       <p style="margin:0 0 20px 0"><a href="${SITE}/seller/grow" style="display:inline-block;padding:12px 20px;background:#2563eb;color:#fff;text-decoration:none;border-radius:9px;font-weight:600">Open Grow</a></p>
       <p style="font-size:13px;color:#9ca3af">Weekly, Monday morning. Turn it off under Settings → Notifications → Growth.</p>

@@ -55,7 +55,14 @@ const cleanVacation = (body = {}, now = new Date()) => {
 };
 
 /**
- * Checkout's question: is any of these sellers on a break right now? Returns
+ * Closed by us: suspended, or turned down. Its products leave the lists by
+ * themselves (utils/hiddenSellers), but a basket filled before that still held
+ * them, and checkout took the order (27 Dec 2026).
+ */
+const isClosed = (seller) => seller?.status === 'suspended' || seller?.kycStatus === 'rejected';
+
+/**
+ * Checkout's question: can any of these sellers not take an order right now? Returns
  * null, or { sellerId, businessName, message } for the first one - the words
  * the customer reads.
  */
@@ -63,7 +70,10 @@ const firstOnBreak = async (sellerIds, now = new Date()) => {
   const ids = [...new Set((sellerIds || []).filter(Boolean).map(String))];
   if (!ids.length) return null;
   const Seller = require('../models/Seller');
-  const rows = await Seller.find({ userId: { $in: ids }, 'vacation.on': true }).select('userId businessName vacation').lean();
+  const rows = await Seller.find({ userId: { $in: ids }, $or: [{ 'vacation.on': true }, { status: 'suspended' }, { kycStatus: 'rejected' }] }).select('userId businessName vacation status kycStatus').lean();
+  // The reason stays between us and the shop.
+  const closed = rows.find(isClosed);
+  if (closed) return { sellerId: String(closed.userId), businessName: closed.businessName, message: `${closed.businessName} is not taking orders right now. Remove its items to place the rest of the order.` };
   const hit = rows.find((r) => onBreak(r, now));
   if (!hit) return null;
   const back = untilText(hit.vacation.until);
@@ -73,4 +83,4 @@ const firstOnBreak = async (sellerIds, now = new Date()) => {
 /** The Mongo filter for sellers currently on a break (for hiddenSellers). */
 const activeFilter = (now = new Date()) => ({ 'vacation.on': true, $or: [{ 'vacation.until': null }, { 'vacation.until': { $gte: new Date(now.getTime() - DAY) } }] });
 
-module.exports = { onBreak, breakOf, cleanVacation, activeFilter, firstOnBreak, untilText, MAX_DAYS };
+module.exports = { isClosed, onBreak, breakOf, cleanVacation, activeFilter, firstOnBreak, untilText, MAX_DAYS };

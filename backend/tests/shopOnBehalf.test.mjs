@@ -126,6 +126,16 @@ describe('admin edits on behalf', () => {
     expect(res.body.changed).toEqual(['about']);
   });
 
+  it('0% commission needs the password again here too, and nothing else on the form does', async () => {
+    const s = shop({ commissionRate: 8, homeTreatment: false });
+    Seller.findById = vi.fn(() => Promise.resolve(s));
+    const press = async (body) => { const res = mockRes(); await admin.editSellerShop({ params: { sellerId: 's1' }, headers: {}, user: { _id: 'admin1' }, body }, res); await wait(); return res; };
+    expect(await press({ homeTreatment: true, about: 'x' })).toMatchObject({ statusCode: 401, body: { code: 'reauth' } });
+    expect(s.commissionRate).toBe(8);
+    expect(s.save).not.toHaveBeenCalled();
+    expect((await press({ homeTreatment: false, about: 'x' })).statusCode).toBe(200);
+  });
+
   it('nothing changed → nothing saved, nothing sent', async () => {
     const s = shop();
     Seller.findById = vi.fn(() => Promise.resolve(s));

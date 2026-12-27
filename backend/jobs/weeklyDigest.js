@@ -6,7 +6,7 @@ const { getPayableSummary } = require('../utils/payout');
 const { lowStockMatch } = require('../utils/availability');
 const User = require('../models/User');
 const Review = require('../models/Review');
-const sendSafeEmail = require('../utils/sendSafeEmail');
+const sendEmail = require('../utils/sendEmail');
 const { frontendUrl } = require('../utils/appUrl');
 const { scoreListing } = require('../utils/listingScore');
 
@@ -25,7 +25,9 @@ const { scoreListing } = require('../utils/listingScore');
  *   sellers waiting, payouts due, low stock, weak listings, new reviews,
  *   and - when Google is connected - clicks and impressions.
  *
- * Runs from cron on Saturday 08:00 IST and on demand from
+ * Runs on Saturday 08:00 IST - from GitHub Actions through POST
+ * /api/jobs/weekly-digest on the live box, from jobs/cronJobs where the
+ * in-process timer is on, never both - and on demand from
  * GET /admin/digest (preview) / POST /admin/digest/send.
  */
 const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -146,6 +148,15 @@ const render = (d) => {
   return { subject: `Your week: ${d.orders} orders, ${money(d.sales)}${needs.length ? ` · ${needs.length} thing${needs.length > 1 ? 's' : ''} need you` : ' · nothing needs you'}`, html, text };
 };
 
+/**
+ * WHY NOT sendSafeEmail (27 Dec 2026)
+ *   It never throws, which is right behind a button and wrong here: with the
+ *   mail provider down this counted every admin as "sent" and the Saturday run
+ *   went green over a mail nobody got. So a mail counts when the provider took
+ *   it, and a week that reached no admin is a failed run - the only way anyone
+ *   finds out. The reason thrown goes into a public Actions log; the provider's
+ *   own words stay in ours.
+ */
 const sendWeeklyDigest = async () => {
   const admins = await User.find({ role: 'admin' }).select('email').lean();
   const data = await gather();
@@ -153,9 +164,14 @@ const sendWeeklyDigest = async () => {
   let sent = 0;
   for (const a of admins) {
     if (!a.email) continue;
-    await sendSafeEmail({ toUserId: a._id, toEmail: a.email, ...mail });
-    sent += 1;
+    try {
+      await sendEmail({ to: a.email, ...mail });
+      sent += 1;
+    } catch (err) {
+      console.error('Weekly digest not sent to admin', String(a._id), '-', err.message);
+    }
   }
+  if (!sent) throw new Error('The weekly digest reached no admin - the API log on the box has the reason');
   return { sent, data };
 };
 

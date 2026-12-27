@@ -188,6 +188,8 @@ describe('cancelling a paid prepaid order', () => {
     await new Promise((r) => setImmediate(r));
     expect(admins.mock.calls[0][0].title).toMatch(/Refund queued/);
     expect(admins.mock.calls[0][0].body).toMatch(/enough balance/);
+    // Sent by hand as well, the customer would be paid twice (27 Dec 2026).
+    expect(admins.mock.calls[0][0].body).toMatch(/do not also refund it from the Razorpay dashboard/i);
     admins.mockRestore();
   });
 });

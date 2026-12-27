@@ -79,6 +79,27 @@ describe('rate limits', () => {
     expect(res.status).not.toBe(429);
   });
 
+  /*
+   * The limiter was mounted AFTER the seller and admin routers from its first
+   * day, and a router that has answered never reaches the next `app.use` - so
+   * it only ever ran for shoppers.
+   */
+  it('a loop on the panel AI is stopped, for a seller and for an admin', async () => {
+    // Six hundred calls: seconds alone, more beside the rest of the suite.
+    for (const [path, ip] of [['/api/seller/assist', '203.0.113.21'], ['/api/seller/ai/listing', '203.0.113.22'], ['/api/seller/voice/transcribe', '203.0.113.23'], ['/api/admin/ai/listing', '203.0.113.24'], ['/api/admin/assist', '203.0.113.25']]) {
+      let last;
+      for (let i = 0; i < LIMITS.panelAi.max + 1; i += 1) last = await request(app).post(path).set('X-Forwarded-For', ip).send({});
+      expect([path, last.status]).toEqual([path, 429]);
+    }
+  }, 30000);
+
+  it('opening a panel page never uses the AI allowance up - only asking does', async () => {
+    const ip = '203.0.113.26';
+    for (let i = 0; i < 5; i += 1) await request(app).get('/api/seller/ai/usage').set('X-Forwarded-For', ip);
+    const res = await request(app).post('/api/seller/ai/listing').set('X-Forwarded-For', ip).send({});
+    expect(res.headers.ratelimit).toMatch(new RegExp(`remaining=${LIMITS.panelAi.max - 1}`));
+  });
+
   it('the AI routes have their own, smaller allowance', () => {
     expect(LIMITS.ai.max).toBeLessThan(LIMITS.auth.max * 3);
     expect(LIMITS.checkout.max).toBeGreaterThan(0);

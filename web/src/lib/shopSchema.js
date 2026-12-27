@@ -51,6 +51,9 @@ export const safeHref = (raw) => {
  */
 export const shopPath = (seller) => (seller?.slug ? `/${seller.slug}` : `/sellers/${seller?.id}`);
 
+/** Page N of a shop. Page 1 is the plain address, so one page never has two. */
+export const shopPageHref = (seller, page) => (page > 1 ? `${shopPath(seller)}?page=${page}` : shopPath(seller));
+
 /**
  * Is this shop a PLACE, or only a shop on the internet?
  *

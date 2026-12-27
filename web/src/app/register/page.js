@@ -1,6 +1,7 @@
 import RegisterForm from '@/components/auth/RegisterForm';
 import GoogleButton from '@/components/auth/GoogleButton';
 import AuthShell from '@/components/auth/AuthShell';
+import { safeNext } from '@/lib/safeNext';
 
 export const metadata = {
   title: 'Create an account',
@@ -12,10 +13,8 @@ export default async function RegisterPage({ searchParams }) {
   const params = await searchParams;
   const one = (key) => (Array.isArray(params[key]) ? params[key][0] : params[key]);
 
-  const raw = one('next');
-  // Same rule as the sign-in page: our own paths only, never an absolute URL
-  // and never protocol-relative. An open redirect on a shop is a phishing kit.
-  const next = typeof raw === 'string' && /^\/(?!\/)/.test(raw) ? raw : '/';
+  // Same rule as the sign-in page: our own paths only (lib/safeNext).
+  const next = safeNext(one('next'));
 
   return (
     <AuthShell

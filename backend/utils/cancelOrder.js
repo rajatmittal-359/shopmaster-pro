@@ -3,6 +3,11 @@
 // late-binding note that already sits on the Shiprocket import.
 const inventory = require('../controllers/inventoryController');
 const refunds = require('./refund');
+const money = require('./orderMoney');
+const truth = require('./deliveryTruth');
+
+/** How long a booking holds its parcel (utils/bookParcel); after this the server is taken to have stopped. */
+const BOOKING_HOLD_MS = 5 * 60 * 1000;
 
 /**
  * Cancelling an order, whoever is doing it.
@@ -30,12 +35,26 @@ const refunds = require('./refund');
 const CANCELLABLE = ['pending', 'processing'];
 
 /**
+ * Whether this line is still with its shop.
+ *
+ * The order's own status is that of its SLOWEST parcel, so an order with one
+ * parcel delivered and one not packed reads 'pending' - and cancelling "the
+ * order" refunded and restocked the delivered goods too, which the customer
+ * kept. The question belongs to the parcel, not the order.
+ */
+const stillWithShop = (order, item) => {
+  const parcel = (order.fulfilments || []).find((f) => String(f.sellerId) === String(item.sellerId));
+  return !parcel || CANCELLABLE.includes(parcel.status);
+};
+
+/**
  * @param {object} order    a Mongoose order document (not lean)
  * @param {object} opts
- * @param {'customer'|'seller'|'admin'} opts.by  who is cancelling
+ * @param {'customer'|'seller'|'admin'|'platform'} opts.by  who is cancelling
  * @param {string} opts.actorId    the user id, for the inventory audit trail
  * @param {string} [opts.reason]   free text, kept on the order
  * @param {string} [opts.sellerId] when a SELLER cancels: only their own lines
+ * @param {string} [opts.itemId]   when a CUSTOMER cancels one line: only that one
  * @returns {Promise<{ok: boolean, status?: number, message: string}>}
  */
 // A reason typed by a seller or a customer and a product name typed by a seller
@@ -74,12 +93,23 @@ const tellEveryone = async (order, { by, sellerId, affected, refundAmount, refun
 ${refundLine}
 
 We are sorry about this. If you need anything, reply to this mail.`, html: `<p><strong>${what}</strong> on order <strong>${ref}</strong> was cancelled by ${who}.${why}</p><p>${refundLine}</p><p>We are sorry about this. If you need anything, reply to this mail.</p>` } });
-  if (by === 'admin' && sellerId) {
-    await notifier.notify({ userId: sellerId, role: 'seller', category: 'orders', title: `Cancelled by ShopMaster Pro · ${ref}`, body: `${what}.${why} Stock is counted back in.`, url: `/seller/orders/${order._id}`, tag: `cancelled-seller-${order._id}-${sellerId}` });
+  /*
+   * Every shop whose lines were called off, not only a named one: the admin's
+   * dialog promises "every seller on it is told", and an admin cancel never
+   * names a seller - so nobody was, and the shop went on packing.
+   */
+  if (by === 'admin' || by === 'platform') {
+    for (const sid of [...new Set(affected.map((i) => String(i.sellerId)))]) {
+      const theirs = affected.filter((i) => String(i.sellerId) === sid).map((i) => esc(i.name)).filter(Boolean).join(', ');
+      await notifier.notify({ userId: sid, role: 'seller', category: 'orders', title: `Cancelled by ShopMaster Pro · ${ref}`, body: `${theirs}.${why} Please do not pack it.`, url: `/seller/orders/${order._id}`, tag: `cancelled-seller-${order._id}-${sid}`, mail: { subject: `Cancelled by ShopMaster Pro · ${ref}`, text: `${theirs} on order ${ref} was cancelled by ShopMaster Pro.${why} Please do not pack it.`, html: `<p><strong>${theirs}</strong> on order <strong>${ref}</strong> was cancelled by ShopMaster Pro.${why}</p><p>Please do not pack it.</p>` } });
+    }
   }
 };
 
-const cancelOrderFor = async (order, { by, actorId, reason, sellerId }) => {
+/** Held for the length of the work, so the same order is never refunded twice at once. */
+const cancelOrderFor = (order, opts) => require('./orderClaim').withClaim(order, () => cancelHeldOrder(order, opts));
+
+const cancelHeldOrder = async (order, { by, actorId, reason, sellerId, itemId }) => {
   if (!CANCELLABLE.includes(order.status)) {
     return {
       ok: false,
@@ -104,25 +134,42 @@ const cancelOrderFor = async (order, { by, actorId, reason, sellerId }) => {
 
   /** The lines this actor is allowed to cancel. */
   const mine = (item) =>
-    !sellerId || String(item.sellerId) === String(sellerId);
+    (!sellerId || String(item.sellerId) === String(sellerId)) && (!itemId || String(item._id) === String(itemId));
 
-  const affected = order.items.filter((i) => i.status === 'active' && mine(i));
+  const affected = order.items.filter((i) => i.status === 'active' && mine(i) && stillWithShop(order, i));
   if (!affected.length) {
     return { ok: false, status: 400, message: 'Nothing left to cancel here' };
   }
 
-  // A seller cancelling their part of a shared basket must not refund the whole
-  // basket - the rest of it is still being delivered by someone else.
-  const isPartial =
-    Boolean(sellerId) && affected.length < order.items.filter((i) => i.status === 'active').length;
+  // The courier is being booked this second: that call takes a while, and a
+  // refund given now would be for a parcel that then leaves.
+  const parcelOf = (sid) => (order.fulfilments || []).find((f) => String(f.sellerId) === String(sid));
+  if (affected.some((i) => Date.now() - new Date(parcelOf(i.sellerId)?.bookingStartedAt || 0).getTime() < BOOKING_HOLD_MS)) {
+    return { ok: false, busy: true, status: 409, message: 'The shop is handing this to the courier right now. Please try again in a few minutes.' };
+  }
 
-  const refundAmount = isPartial
-    ? affected.reduce((sum, i) => sum + i.price * i.quantity, 0)
-    : order.totalAmount;
+  // A seller cancelling their part of a shared basket must not refund the whole
+  // basket - the rest of it is still being delivered by someone else. The same
+  // holds for anybody when another shop's part has already left.
+  const isPartial = affected.length < order.items.filter((i) => i.status === 'active').length;
+
+  // The amount the payment window asks for was fixed when it opened, so taking
+  // one item off now would have the customer pay for it all the same.
+  if (isPartial && order.paymentMethod === 'razorpay' && order.paymentStatus === 'pending') {
+    return { ok: false, status: 400, message: 'This order is not paid for yet, so it can only be cancelled as a whole.' };
+  }
+
+  // Without the ones whose money is already back (utils/orderMoney).
+  const owing = affected.filter((i) => !money.isGiven(i));
+  let refundAmount = money.refundFor(order, owing);
+  const last = money.isLast(order, owing);
   let refundQueued = false;
+  let sent = null;
 
   // ---- refund first, and abort if it fails --------------------------------
-  if (order.paymentStatus === 'paid' && order.paymentMethod === 'razorpay') {
+  // A line its coupon paid for in full has nothing to send, and Razorpay
+  // answers a request for ₹0 with an error.
+  if (order.paymentStatus === 'paid' && order.paymentMethod === 'razorpay' && refundAmount >= refunds.MIN_REFUND) {
     if (!order.razorpayPaymentId) {
       return {
         ok: false,
@@ -135,19 +182,21 @@ const cancelOrderFor = async (order, { by, actorId, reason, sellerId }) => {
     try {
       // Called through the module object, not a destructured reference, so the
       // gateway stays a replaceable boundary - see utils/refund.js.
-      const refund = await refunds.refundPayment(
-        order.razorpayPaymentId,
-        refundAmount
-      );
+      sent = await refunds.raise(order, owing, refundAmount, { whole: last });
+      refundAmount = sent.amount;
 
-      order.refundId = refund.id;
-      order.refundStatus = 'processing';
+      order.refundId = sent.id;
+      order.refundStatus = sent.status;
       order.refundAmount = refundAmount;
       order.refundedAt = new Date();
-      // Only a whole-order refund settles the payment. A partial one leaves the
-      // rest of the basket still paid for.
-      if (!isPartial) order.paymentStatus = 'refunded';
+      // Only the last of the money settles the payment. Before that the rest of
+      // the basket is still paid for.
+      if (last) order.paymentStatus = 'refunded';
+      // The order keeps the latest refund; the lines keep each their own, so a
+      // second partial refund cannot hide the first (the webhook reads both).
+      else money.stampRefund(owing, { id: sent.id, status: sent.status, at: order.refundedAt }, refundAmount);
     } catch (refundErr) {
+      if (refundErr.clash) return { ok: false, status: 409, message: 'A refund on this order is still being confirmed with Razorpay. Nothing has been changed; please try again in a few hours.' };
       /*
        * The gateway would not raise the refund. Until 19 Sep 2026 this refused
        * the cancellation too - and the first live test showed why that was
@@ -155,9 +204,9 @@ const cancelOrderFor = async (order, { by, actorId, reason, sellerId }) => {
        * first settlements land, so on day one no customer could cancel an
        * unshipped order. The cancel now goes through and the refund is owed:
        * marked `queued`, retried every two hours (utils/refundQueue), the admin
-       * told in Razorpay's own words. Only a partial (seller-side) cancel keeps
-       * the old refusal - a queued partial refund on a live basket is a ledger
-       * nobody can read.
+       * told in Razorpay's own words. Only a SELLER's partial cancel keeps the
+       * old refusal: the seller can press again tomorrow, the customer should
+       * not have to. A customer's or the platform's part is owed on its lines.
        *
        * (The SDK rejects with { error: { description } } and no .message -
        * logging .message alone printed "undefined".)
@@ -165,43 +214,82 @@ const cancelOrderFor = async (order, { by, actorId, reason, sellerId }) => {
       const rq = require('./refundQueue');
       const why = rq.describe(refundErr);
       console.error('Refund could not start for order', order.orderNumber, '-', why);
-      if (isPartial) {
+      // Only a clear no: after silence the money may be out, so "left alone"
+      // would be a guess. That one is queued.
+      if (isPartial && by === 'seller' && refunds.refused(refundErr)) {
         return { ok: false, status: 500, message: 'The refund could not be started, so the order has been left alone. Your payment is safe - please try again shortly.' };
       }
-      rq.queue(order, refundAmount, refundErr);
+      // A part is owed on its own lines: the order's one refund field is for the
+      // last of the money, and a second part would have overwritten the first.
+      if (!last) rq.queueLines(order, owing, refundAmount, refundErr);
+      else rq.queue(order, refundAmount, refundErr);
       refundQueued = true;
-      setImmediate(() => require('./notify').notifyAdmins({ category: 'orders', title: `Refund queued · ${order.orderNumber} · ₹${refundAmount}`, body: `Cancelled; the refund could not be raised yet. Razorpay: ${String(why).slice(0, 220)}`, url: `/admin/orders/${order._id}`, tag: `refund-queued-${order._id}` }).catch(() => {}));
+      setImmediate(() => require('./notify').notifyAdmins({ category: 'orders', title: `Refund queued · ${order.orderNumber} · ₹${refundAmount}`, body: `Cancelled; the refund could not be raised yet. ${require('./refundQueue').BY_ITSELF} Razorpay: ${String(why).slice(0, 220)}`, url: `/admin/orders/${order._id}`, tag: `refund-queued-${order._id}` }).catch(() => {}));
     }
   }
 
   // ---- now it is safe to cancel -------------------------------------------
-  await releaseCouponUse(order);
+  // The code comes back with the whole order, not with one item of it.
+  if (!isPartial) await releaseCouponUse(order);
 
-  for (const item of affected) {
-    await inventory.applyInventoryChange({
-      productId: item.productId,
-      quantity: item.quantity,
-      type: 'return',
-      orderId: order._id,
-      performedBy: actorId,
-    });
-    item.status = 'cancelled';
-  }
+  let restock = money.tookStock(order);
+  // Held, never sold: let go of the hold while the lines still read active.
+  if (!restock) await require('./reservation').releaseReservation(order);
+
+  for (const item of affected) item.status = 'cancelled';
 
   // order.status is DERIVED from the fulfilments on save, so these are what to
   // set - writing order.status directly would simply be overwritten.
-  order.fulfilments.forEach((f) => {
-    if (sellerId && String(f.sellerId) !== String(sellerId)) return;
-    if (!['delivered', 'returned'].includes(f.status)) f.status = 'cancelled';
+  (order.fulfilments || []).forEach((f) => {
+    if (!CANCELLABLE.includes(f.status)) return;
+    // A shop with a line still to send still has a parcel to send.
+    if (order.items.some((i) => String(i.sellerId) === String(f.sellerId) && i.status !== 'cancelled')) return;
+    f.status = 'cancelled';
+    // A shipment made but never given a courier: tidied up there, and never a reason to refuse.
+    const courier = truth.courierOf(order, f);
+    if (!truth.halfBooked(courier)) return;
+    truth.clearCourier(order, f);
+    setImmediate(() => require('./shiprocketBooking').cancelShipment(courier.shippingOrderId).catch(() => {}));
   });
 
-  order.cancelledBy = by;
-  order.cancelledAt = new Date();
+  money.settleCod(order);
+
+  if (itemId && isPartial) {
+    // One item off a standing order: the order is smaller, not cancelled.
+    order.totalAmount = Math.max(0, Math.round((order.totalAmount - refundAmount) * 100) / 100);
+  } else {
+    order.cancelledBy = by;
+    order.cancelledAt = new Date();
+  }
   if (reason) order.cancellationReason = String(reason).slice(0, 500);
 
   // totalAmount is deliberately preserved: cancelled orders stay out of revenue
   // through paymentStatus, not by erasing their financial history.
-  await order.save();
+  await (sent ? refunds.saveAfterRefund(order, sent) : order.save());
+
+  // Paid in the seconds this took? Then it took units as well, and both go back.
+  if (order.paymentMethod === 'razorpay' && order.paymentStatus === 'pending' && !isPartial && (await require('./orderClaim').paidMeanwhile(order, refundAmount))) {
+    refundQueued = true;
+    restock = true;
+    setImmediate(() => require('./notify').notifyAdmins({ category: 'orders', title: `Paid while being cancelled · ${order.orderNumber} · ₹${refundAmount}`, body: `The order is cancelled and the refund is queued. ${require('./refundQueue').BY_ITSELF}`, url: `/admin/orders/${order._id}`, tag: `paid-dead-${order._id}` }).catch(() => {}));
+  }
+
+  /*
+   * The shelf comes after the save. The refund has already gone out by now, so
+   * a product that cannot be restocked (deleted, or a listing that no longer
+   * passes its own rules) must not leave the order standing with the money
+   * gone: pressing Cancel again would have asked for the refund twice.
+   */
+  if (restock) {
+    for (const item of affected) {
+      try {
+        await inventory.applyInventoryChange({ productId: item.productId?._id || item.productId, quantity: item.quantity, type: 'return', orderId: order._id, performedBy: actorId });
+      } catch (err) {
+        console.error('cancel: stock not put back for', order.orderNumber, '-', err.message);
+        setImmediate(() => require('./notify').notifyAdmins({ category: 'orders', title: `Stock not put back · ${order.orderNumber}`, body: `${item.name || 'An item'} × ${item.quantity} was cancelled but its stock could not be raised: ${err.message}. Set it by hand.`, url: `/admin/orders/${order._id}`, tag: `restock-failed-${order._id}-${item._id}` }).catch(() => {}));
+      }
+    }
+  }
 
   // The rulebook's one charge: a seller cancelling an order they had accepted,
   // beyond the monthly allowance. Customer- and platform-caused cancellations
@@ -224,10 +312,15 @@ const cancelOrderFor = async (order, { by, actorId, reason, sellerId }) => {
   return {
     ok: true,
     refundQueued,
+    refundAmount: order.paymentMethod === 'razorpay' && ['paid', 'refunded'].includes(order.paymentStatus) ? refundAmount : null,
     message: refundQueued
-      ? `Order cancelled. Your refund of ₹${refundAmount} is queued and goes out within two working days - we will mail you the moment it is raised.`
+      ? `${itemId && isPartial ? 'Item' : 'Order'} cancelled. Your refund of ₹${refundAmount} is queued and goes out within two working days - we will mail you the moment it is raised.`
       : isPartial
-        ? 'Your items on this order have been cancelled and refunded'
+        ? by === 'seller'
+          ? 'Your items on this order have been cancelled and refunded'
+          : itemId
+          ? 'Item cancelled'
+          : 'Everything that had not left the shop is cancelled. The rest is already on its way or delivered, so it can be returned instead.'
         : 'Order cancelled',
   };
 };
@@ -249,7 +342,8 @@ const cancelOrderFor = async (order, { by, actorId, reason, sellerId }) => {
 const canCancelOrder = (order) =>
   Boolean(order) &&
   CANCELLABLE.includes(order.status) &&
-  !(order.paymentMethod === 'cod' && order.paymentStatus === 'paid');
+  !(order.paymentMethod === 'cod' && order.paymentStatus === 'paid') &&
+  (!order.items || order.items.some((i) => i.status !== 'cancelled' && stillWithShop(order, i)));
 
 /**
  * Give a coupon use back when the order it was spent on is called off.
@@ -298,8 +392,8 @@ const releaseCouponUse = async (order) => {
 const cancellableItemIds = (order) =>
   CANCELLABLE.includes(order.status)
     ? (order.items || [])
-        .filter((item) => item.status !== 'cancelled')
+        .filter((item) => item.status !== 'cancelled' && stillWithShop(order, item))
         .map((item) => String(item._id))
     : [];
 
-module.exports = { cancellableItemIds, cancelOrderFor, CANCELLABLE, canCancelOrder, releaseCouponUse };
+module.exports = { stillWithShop, cancellableItemIds, cancelOrderFor, CANCELLABLE, canCancelOrder, releaseCouponUse };

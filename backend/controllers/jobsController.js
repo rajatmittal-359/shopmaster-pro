@@ -42,6 +42,8 @@ const JOBS = {
      */
     requires: 'SHIPROCKET_API_EMAIL',
   },
+  // Daily: orders a shop has not sent - reminder, warning, and in the end the cancel.
+  'late-orders': { run: (q = {}) => require('../jobs/lateOrders').runLateOrders({ dry: q.dry === '1' }) },
   'low-stock': { run: () => lowStock.runLowStockAlerts() },
   /*
    * Tuesday's sweep (1 Oct 2026): raise a payout for every seller whose money
@@ -49,18 +51,43 @@ const JOBS = {
    * RBI's ₹40 lakh turnover floor - so it raises the payout and tells the admin
    * it is waiting. The undo is clean: failing a payout releases its lines.
    */
-  'raise-payouts': { run: () => require('../jobs/raisePayouts').raisePayouts() },
+  // Counts only: the caller prints the answer into a public Actions log, and
+  // which shop is owed how much is the shop's business (27 Dec 2026).
+  'raise-payouts': {
+    run: async () => {
+      const { ok, reason, raised = [], skipped = [] } = await require('../jobs/raisePayouts').raisePayouts();
+      return { ok, ...(reason ? { reason } : {}), raised: raised.length, skipped: skipped.length };
+    },
+  },
   // Monday's three things for every seller (plan 2.25). No model, no key needed.
   'growth-note': { run: () => growthNote.sendGrowthNotes() },
   // Thursday's catalogue sweep (plan 2.25/2.32): listing facts, three per seller. No model.
   'catalogue-sweep': { run: () => catalogueSweep.sweep() },
+  /*
+   * Saturday 02:30 UTC, 08:00 in Jaipur: the admin's week in one mail
+   * (jobs/weeklyDigest). It lived only in the in-process timer, which the live
+   * box has switched off, so it was never sent (27 Dec 2026).
+   *
+   * Only the count goes back. The caller prints what it is told into the
+   * Actions log, and on a public repository that log is public - the week's
+   * sales and what the sellers are owed are for the mail, not for it.
+   */
+  'weekly-digest': {
+    run: async () => {
+      const { sent } = await require('../jobs/weeklyDigest').sendWeeklyDigest();
+      return { sent };
+    },
+  },
   // Every two hours at :45: refunds the gateway would not raise yet (utils/refundQueue). No key beyond Razorpay's.
   refunds: {
     run: async () => {
       // Same two-hourly beat: expired stock holds nobody has come back for (utils/reservation, drill L3).
       const holds = await require('../utils/reservation').releaseAllExpired().catch((e) => ({ error: e.message }));
+      const quietly = (work) => work().catch((e) => ({ error: e.message }));
+      const missed = await quietly(() => require('../utils/courierEvents').settleMissedReturns());
       const refunds = await require('../utils/refundQueue').retryQueued();
-      return { refunds, holds };
+      const unfinished = await quietly(() => require('../utils/refundQueue').finishOpen());
+      return { refunds, unfinished, missed, holds };
     },
     requires: 'RAZORPAY_KEY_SECRET',
   },

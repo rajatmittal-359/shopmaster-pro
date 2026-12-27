@@ -19,6 +19,8 @@
  */
 const borzo = require('./borzo');
 const shiprocket = require('./shiprocketBooking');
+const { courierOf, halfBooked } = require('./deliveryTruth');
+const { linePaid } = require('./orderMoney');
 
 const DEFAULT_ITEM_WEIGHT = 0.5;
 
@@ -32,8 +34,39 @@ const parcelWeight = (order) =>
       return sum + weight * i.quantity;
     }, 0);
 
-/** True once a courier has been booked for this order. */
-const isBooked = (order) => Boolean(order.shippingAwb || order.shippingOrderId);
+/** True once a courier has been booked. Half a booking is not one (utils/deliveryTruth). */
+const isBooked = (order) => Boolean(order.shippingAwb || order.shippingOrderId) && !halfBooked(order);
+
+/**
+ * One shop's part of an order, in the shape the couriers are given an order in.
+ *
+ * WHY (27 Dec 2026)
+ *   The whole order was sent whoever pressed the button: in a basket from two
+ *   shops the first shop's courier was told it held both shops' goods, and on
+ *   cash on delivery asked for both shops' money at the door. Each parcel now
+ *   carries its own lines, its own courier ids, and - because Shiprocket hands
+ *   back the EXISTING shipment for a reference it knows - its own reference.
+ *   The delivery charge was paid once, so one parcel collects it: the first
+ *   that is still going. A one-shop order comes out as it always did.
+ */
+const parcelOrder = (order, sellerId) => {
+  const parcels = order.fulfilments || [];
+  const at = parcels.findIndex((f) => String(f.sellerId) === String(sellerId));
+  const first = parcels.find((f) => f.status !== 'cancelled');
+  const { _id, orderNumber, createdAt, customerId, paymentMethod, paymentStatus, deliveryOption } = order;
+  return {
+    _id, orderNumber, createdAt, customerId, paymentMethod, paymentStatus, deliveryOption,
+    status: parcels[at]?.status || order.status,
+    items: (order.items || [])
+      .filter((i) => i.status !== 'cancelled' && String(i.sellerId) === String(sellerId))
+      // What the customer pays for one, coupon taken off: the courier collects
+      // from this, and the full price asked for more than the order said.
+      .map((i) => ({ productId: i.productId, name: i.name, quantity: i.quantity, status: i.status, price: linePaid(i) / (i.quantity || 1) })),
+    shippingCharges: parcels.length > 1 && first !== parcels[at] ? 0 : order.shippingCharges || 0,
+    reference: parcels.length > 1 ? `S${at + 1}` : null,
+    ...courierOf(order, parcels[at]),
+  };
+};
 
 /**
  * Books the courier the customer paid for and returns what to store.
@@ -59,7 +92,12 @@ const bookForOrder = async (order, address, opts = {}) => {
       // address the env happens to name. `opts.pickup` is built once by
       // `borzo.sameDayPickupFor` and is the same object the quote used.
       ? await borzo.bookSameDay(order, address, weightKg, opts.pickup)
-      : await shiprocket.bookShipment(order, address, weightKg, 1, { pickupLocation: opts.pickupLocation });
+      : await shiprocket.bookShipment(order, address, weightKg, 1, {
+          pickupLocation: opts.pickupLocation,
+          pickupPincode: opts.pickupPincode,
+          reference: order.reference || null,
+          existing: halfBooked(order) ? { externalOrderId: order.shippingOrderId, shipmentId: order.shippingShipmentId } : null,
+        });
 
   if (!result.ok) {
     // A shipment that was created but never got an AWB still has ids worth
@@ -102,7 +140,7 @@ const bookForOrder = async (order, address, opts = {}) => {
  * still here while a rider is carrying it away.
  */
 const cancelForOrder = async (order) => {
-  if (!isBooked(order)) {
+  if (!isBooked(order) && !halfBooked(order)) {
     return { ok: false, reason: 'No courier has been booked for this order' };
   }
 
@@ -126,4 +164,4 @@ const cancelForOrder = async (order) => {
   };
 };
 
-module.exports = { bookForOrder, cancelForOrder, isBooked, parcelWeight };
+module.exports = { parcelOrder, bookForOrder, cancelForOrder, isBooked, parcelWeight };

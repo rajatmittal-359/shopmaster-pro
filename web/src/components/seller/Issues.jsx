@@ -8,6 +8,7 @@ import { authedFetch } from '@/lib/client';
 import { Skeleton } from '@/components/ui/skeleton';
 import PanelCard from '@/components/panel/PanelCard';
 import { useT } from '@/lib/i18n';
+import { returnWords } from '@/lib/returnWords';
 
 /**
  * Returns & issues - the three queues that are not "orders".
@@ -29,12 +30,6 @@ const TABS = [
 
 const when = (iso) => (iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '');
 const hoursLeft = (iso, hours) => Math.max(0, Math.round((new Date(iso).getTime() + hours * 3600000 - Date.now()) / 3600000));
-
-const RETURN_WORDS = {
-  requested: ['Return requested', 'The pickup is being booked. Nothing to do yet.'],
-  picked: ['On its way back', 'Check it when it arrives, then settle from the order.'],
-  received: ['Received - settle it', 'Refund or send the replacement from the order page.'],
-};
 
 function Row({ r, headline, sub, tone = '' }) {
   return (
@@ -129,7 +124,7 @@ export default function Issues() {
           <ul className="divide-y">
             {list.map((r) => {
               if (tab === 'returns') {
-                const [head, sub] = (RETURN_WORDS[r.returnStage] || [r.returnStage, '']).map((w) => t(w));
+                const [head, sub] = returnWords(r).map((w) => t(w));
                 const what = t(r.returnResolution === 'replacement' ? 'Exchange' : 'Return');
                 const rep = r.replacementStage ? ` · ${t('replacement {stage}', { stage: r.replacementStage })}` : '';
                 return <Row key={r._id} r={r} headline={`${what}: ${head}${rep}`} sub={`${r.returnReason || ''}${r.returnRequestedAt ? ` · ${t('asked {date}', { date: when(r.returnRequestedAt) })}` : ''}${sub ? ` · ${sub}` : ''}`} tone={r.returnStage === 'received' ? 'text-amber-700 dark:text-amber-300' : ''} />;

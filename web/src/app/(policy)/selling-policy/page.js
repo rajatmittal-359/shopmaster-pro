@@ -70,7 +70,14 @@ export default async function SellingPolicyPage() {
         <p>
           A paid order is handed to the courier within <strong>{r.dispatchDays ?? 2} business days</strong>. You
           book the pickup from the order card; the courier and label are ours. An order not dispatched in time is
-          counted against your account health (section 9).
+          counted against your account health (section 9), and the customer is told it is late.
+          {(r.cancelLateAfterDays ?? 0) > 0 && (
+            <>
+              {' '}We remind you before the date and warn you three days before the end. An order still not
+              dispatched <strong>{r.cancelLateAfterDays ?? 0} days</strong> after its date is cancelled by itself
+              and the customer is paid back. That cancellation costs you nothing.
+            </>
+          )}
         </p>
       </Section>
 
@@ -89,10 +96,10 @@ export default async function SellingPolicyPage() {
       <Section title="5. Returns and exchanges">
         <p>
           The customer may ask for a return or exchange within <strong>{r.returnWindowDays ?? POLICY.returnDays} days of delivery</strong>.
-          You book the reverse pickup; the rider brings the label. You may refuse a return only for the reasons
-          offered on the order card (it never came back, it came back used or damaged, a different item was
-          sent back, it was asked for late). A refused return can be disputed by the customer, and then the
-          platform decides (section 6).
+          You book the reverse pickup; the rider brings the label. No refund is due until it is back
+          with you. If what came back is not what you sent (worn, broken, a different item, or the tag removed),
+          say so on the order with photographs and the platform decides. The customer can dispute that decision
+          (section 6).
         </p>
       </Section>
 
@@ -118,8 +125,9 @@ export default async function SellingPolicyPage() {
         <p>
           Payouts are released <strong>{r.payoutAfterDeliveryDays ?? 7} days after each delivery</strong> - the
           return window has to close first, because a refunded order cannot be clawed back from a payout already
-          made - to the bank account on your earnings page, less any charges under section 4. On cash-on-delivery
-          orders you collect at the door and the amount is settled with your payout.
+          made - to the bank account on your earnings page, less any charges under section 4. On a
+          cash-on-delivery order the courier we book collects the cash and your share comes with your payout. If you
+          deliver the parcel yourself, you keep the cash and our commission comes off a later payout.
         </p>
         <p>
           {BUSINESS.legalName} is not GST-registered; no GST is added to commission or charges. You are

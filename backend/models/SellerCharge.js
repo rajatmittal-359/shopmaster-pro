@@ -8,18 +8,20 @@ const mongoose = require('mongoose');
  * nets it off stamps its id here, so a charge is taken exactly once and a
  * seller can see, per payout, what was deducted and for which order.
  *
- * Only one kind today (a seller-caused cancellation beyond the monthly
- * allowance - see config/sellerRules.js). A late-dispatch charge would be a
- * second `kind`, not a second collection.
+ * Two kinds: a seller-caused cancellation beyond the monthly allowance (see
+ * config/sellerRules.js), and our commission on a cash-on-delivery sale the
+ * shop delivered itself, where the cash never passed through us. `dueAt` holds
+ * the second back until the return window has closed.
  */
 const sellerChargeSchema = new mongoose.Schema(
   {
     sellerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', default: null },
     orderNumber: { type: String, default: null },
-    kind: { type: String, enum: ['seller_cancel'], required: true },
+    kind: { type: String, enum: ['seller_cancel', 'cod_commission'], required: true },
     amount: { type: Number, required: true, min: 0 },
     note: { type: String, default: null },
+    dueAt: { type: Date, default: null },
     payoutId: { type: mongoose.Schema.Types.ObjectId, ref: 'Payout', default: null },
     claimedAt: { type: Date, default: null },
   },

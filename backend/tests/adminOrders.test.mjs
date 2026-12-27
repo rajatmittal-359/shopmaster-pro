@@ -63,6 +63,7 @@ beforeEach(() => {
   originals.orderFind = Order.find;
   originals.orderFindById = Order.findById;
   originals.orderCount = Order.countDocuments;
+  originals.sellerFind = Seller.find;
 
   orderFilters = [];
 
@@ -94,6 +95,7 @@ beforeEach(() => {
     chainableQuery(ORDERS.find((o) => String(o._id) === String(id)) || null)
   );
   Order.countDocuments = vi.fn(async () => ORDERS.length);
+  Seller.find = vi.fn(() => chainableQuery([{ userId: SELLER_A, businessName: 'Test shop', pickupAddress: { phone: '9111111111' } }]));
 });
 
 afterEach(() => {
@@ -102,6 +104,7 @@ afterEach(() => {
   Order.find = originals.orderFind;
   Order.findById = originals.orderFindById;
   Order.countDocuments = originals.orderCount;
+  Seller.find = originals.sellerFind;
 });
 
 const get = (path, who) =>
@@ -182,5 +185,65 @@ describe('existing order boundaries are not weakened', () => {
   it('an admin still cannot use the customer order route', async () => {
     const res = await get('/api/customer/orders', ADMIN);
     expect(res.status).toBe(403);
+  });
+});
+
+describe('the queue an admin opens on', () => {
+  const day = (n) => new Date(Date.now() - n * 86400000);
+  const row = (name, age, over = {}, parcel = {}) => ({
+    _id: new mongoose.Types.ObjectId(), orderNumber: name, customerId: CUSTOMER, status: 'pending', paymentMethod: 'cod', paymentStatus: 'pending', createdAt: day(age),
+    items: [{ sellerId: SELLER_A, name: 'Suit', quantity: 1, price: 749 }],
+    fulfilments: [{ sellerId: SELLER_A, status: 'pending', dispatchBy: day(age - 3), ...parcel }],
+    shippingAddressId: { phoneNumber: '9222222222', city: 'Jaipur' },
+    ...over,
+  });
+
+  /** Runs the real filter, sort, skip and limit over rows held in memory. */
+  const store = (rows) => {
+    const siftModule = require('sift');
+    const sift = siftModule.default || siftModule;
+    Order.countDocuments = vi.fn(async (f) => rows.filter(sift(f)).length);
+    Order.find = vi.fn((f) => {
+      let out = rows.filter(sift(f));
+      const q = chainableQuery(null);
+      q.sort = vi.fn((s) => { out = [...out].sort((a, b) => s.createdAt * (a.createdAt - b.createdAt)); return q; });
+      q.skip = vi.fn((n) => { q.from = n; return q; });
+      q.limit = vi.fn((n) => { q.many = n; return q; });
+      q.then = (ok, no) => Promise.resolve(out.slice(q.from || 0, (q.from || 0) + (q.many ?? Infinity))).then(ok, no);
+      return q;
+    });
+  };
+  const names = async (query = '') => (await get(`/api/admin/orders?needsMe=true${query}`, ADMIN)).body.orders.map((o) => o.orderNumber);
+
+  const queue = () => [
+    row('new', 1),
+    row('dispute', 2, { status: 'delivered' }, { status: 'delivered', disputeStatus: 'open' }),
+    row('late-5', 5),
+    row('late-16', 16),
+    row('unpaid', 15, { paymentMethod: 'razorpay' }),
+    row('sent', 20, { status: 'shipped' }, { status: 'shipped' }),
+  ];
+
+  it('shows late parcels first, the longest wait on top, then the rest', async () => {
+    store(queue());
+    expect(await names()).toEqual(['late-16', 'late-5', 'dispute']);
+  });
+
+  it('keeps that order across pages, with nothing lost or repeated', async () => {
+    store(queue());
+    expect(await names('&limit=1&page=1')).toEqual(['late-16']);
+    expect(await names('&limit=1&page=2')).toEqual(['late-5']);
+    expect(await names('&limit=1&page=3')).toEqual(['dispute']);
+    expect(await names('&limit=2&page=2')).toEqual(['dispute']);
+    const res = await get('/api/admin/orders?needsMe=true&limit=2', ADMIN);
+    expect(res.body).toMatchObject({ total: 3, totalPages: 2 });
+  });
+
+  it('says how late, which shop, its phone, and where the parcel goes', async () => {
+    store([row('late-16', 16)]);
+    const [o] = (await get('/api/admin/orders?needsMe=true', ADMIN)).body.orders;
+    expect(o.fulfilments[0]).toMatchObject({ daysLate: 13, shop: { name: 'Test shop', phone: '9111111111' } });
+    expect(o.shippingAddressId.phoneNumber).toBe('9222222222');
+    expect(o.items[0].name).toBe('Suit');
   });
 });

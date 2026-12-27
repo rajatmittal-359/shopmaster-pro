@@ -109,7 +109,7 @@ describe('becomeSeller stores the application and validates it first', () => {
 });
 
 describe('the review loop tells the shop', () => {
-  const originals = { fbu: Seller.findByIdAndUpdate, fou: Seller.findOneAndUpdate, notify: notifier.notify };
+  const originals = { fbi: Seller.findById, fbu: Seller.findByIdAndUpdate, fou: Seller.findOneAndUpdate, notify: notifier.notify };
   let sent;
   beforeEach(() => {
     sent = [];
@@ -117,6 +117,7 @@ describe('the review loop tells the shop', () => {
   });
   afterEach(() => {
     Seller.findByIdAndUpdate = originals.fbu;
+    Seller.findById = originals.fbi;
     Seller.findOneAndUpdate = originals.fou;
     notifier.notify = originals.notify;
   });
@@ -124,6 +125,7 @@ describe('the review loop tells the shop', () => {
 
   it('approve sets the application approved and rings the seller', async () => {
     let update = null;
+    Seller.findById = vi.fn(async () => ({ _id: 's1', pickupAddress: { shiprocketNickname: 'new-shop' } }));
     Seller.findByIdAndUpdate = vi.fn((_id, u) => { update = u; return chainable({ _id: 's1', businessName: 'New shop', userId: { _id: 'u1' } }); });
     const res = mockRes();
     await admin.approveSeller({ params: { sellerId: 's1' } }, res);

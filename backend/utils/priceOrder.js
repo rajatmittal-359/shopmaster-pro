@@ -159,6 +159,24 @@ const priceOrder = async ({ items, couponCode, customerId, session }) => {
 };
 
 /**
+ * More than the customer agreed to? Then the order waits for a second look.
+ *
+ * WHY (27 Dec 2026)
+ *   Delivery is quoted again when the order is placed, and a courier API that
+ *   answers differently - or not at all - moved the total between the page and
+ *   the order. The browser sends the total it was showing. It is never used as
+ *   a price, only compared: a lower one just means being asked again.
+ *
+ * @returns {string|null} what to tell the customer, or null to go ahead
+ */
+const aboveShown = (total, shown) => {
+  const agreed = Number(shown);
+  if (shown === null || shown === undefined || shown === '' || !Number.isFinite(agreed)) return null;
+  if (total - agreed < 1) return null;
+  return `The total is now ₹${round2(total)}, not ₹${round2(agreed)} as shown - the delivery charge or a price has just changed. Nothing has been ordered. Check the new total and press again if it is fine.`;
+};
+
+/**
  * Spend one use of a coupon, once the order is actually paid for.
  *
  * WHY NOT AT CHECKOUT
@@ -193,4 +211,5 @@ const markCouponUsed = async (code, customerId, session) => {
   }
 };
 
-module.exports = { priceOrder, markCouponUsed };
+module.exports = {
+  aboveShown, priceOrder, markCouponUsed };

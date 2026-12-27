@@ -8,8 +8,10 @@ import { shopHref } from '@/lib/shopUrl';
  * harder reason: a crawler does not scroll. Page 2 of the catalogue has to be a
  * URL something can follow, or everything past the first page is invisible to
  * search - which for a shop this size is most of the shop.
+ *
+ * `hrefFor` is for a list that is not /shop - one seller's own page.
  */
-export default function Pagination({ params, page, totalPages }) {
+export default function Pagination({ params, page, totalPages, hrefFor = (n) => shopHref(params, { page: n }) }) {
   if (totalPages <= 1) return null;
 
   // A window around the current page. Fifty numbered links is not navigation.
@@ -20,7 +22,7 @@ export default function Pagination({ params, page, totalPages }) {
   const link = (n, label, rel) => (
     <Link
       key={label}
-      href={shopHref(params, { page: n })}
+      href={hrefFor(n)}
       rel={rel}
       className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent"
     >
@@ -44,7 +46,7 @@ export default function Pagination({ params, page, totalPages }) {
         ) : (
           <Link
             key={n}
-            href={shopHref(params, { page: n })}
+            href={hrefFor(n)}
             className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent"
           >
             {n}

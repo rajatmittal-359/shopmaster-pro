@@ -122,7 +122,7 @@ app.get('/api/health', async (req, res) => {
 });
 
 // Mount routes
-const { authLimiter, checkoutLimiter, aiLimiter } = require('./middlewares/rateLimits');
+const { authLimiter, checkoutLimiter, aiLimiter, panelAiLimiter } = require('./middlewares/rateLimits');
 /*
  * The sign-in limiter counts GUESSES - a password, a code, a reset link -
  * not the calls a signed-in page makes to know who it is. Until 22 Sep 2026
@@ -133,6 +133,15 @@ const { authLimiter, checkoutLimiter, aiLimiter } = require('./middlewares/rateL
  */
 const GUESSABLE = /^\/(login|register|verify-otp|resend-otp|forgot-password|reset-password|google|reauth|change-password|2fa\/(verify|disable)|email\/confirm)(\/|$)/i; // /i: Express routes are case-insensitive, so /LOGIN must count too
 app.use('/api/auth', (req, res, next) => (req.method !== 'GET' && GUESSABLE.test(req.path) ? authLimiter(req, res, next) : next()), authRoutes);
+/*
+ * BEFORE the two panels' routers, not after (27 Dec 2026). It used to sit
+ * below them with the shopper's paths, and a router that has answered never
+ * reaches the next line - so for sellers and admins it never ran once, and a
+ * loop on one login could spend the day's free AI for every shop. Only the
+ * asking is counted (POST): a panel page reads its usage and its drafts each
+ * time it opens, and that must not use the allowance up.
+ */
+app.use(['/api/seller/ai', '/api/admin/ai', '/api/seller/assist', '/api/admin/assist', '/api/seller/voice', '/api/admin/voice'], (req, res, next) => (req.method === 'POST' ? panelAiLimiter(req, res, next) : next()));
 app.use('/api/admin', adminRoutes);
 /*
  * A suspended seller may still ask the assistant (plan 2.24): about the
@@ -157,7 +166,7 @@ app.post('/api/seller/assist', require('./middlewares/authMiddleware'), require(
 });
 app.use('/api/seller', sellerRoutes);
 app.use(['/api/customer/checkout-cod', '/api/customer/checkout-online'], checkoutLimiter);
-app.use(['/api/seller/ai', '/api/admin/ai', '/api/seller/assist', '/api/admin/assist', '/api/customer/assist', '/api/seller/voice', '/api/admin/voice', '/api/customer/voice', '/api/public/voice'], aiLimiter);
+app.use(['/api/customer/assist', '/api/customer/voice', '/api/public/voice'], aiLimiter);
 app.use('/api/customer', customerRoutes);
 // The bell + push devices, any signed-in role (plan 2.30)
 app.use('/api/notifications', require('./routes/notificationRoutes'));

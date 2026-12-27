@@ -174,4 +174,13 @@ describe('a seller calling off a booked courier', () => {
     expect(saved).toBeNull();
     expect(order.fulfilments[0].status).toBe('shipped');
   });
+
+  it('asks the courier about this shop\u2019s parcel, not the other\u2019s', async () => {
+    order.fulfilments[0].shippingOrderId = '111';
+    order.fulfilments.push({ ...shippedFulfilment(OTHER), awb: 'OTHER-AWB', shippingOrderId: '222' });
+    Object.assign(order, { shippingAwb: 'OTHER-AWB', shippingOrderId: '222' });
+    await call();
+    expect(shipment.cancelForOrder.mock.calls[0][0].shippingOrderId).toBe('111');
+    expect(order.shippingAwb).toBe('OTHER-AWB');
+  });
 });

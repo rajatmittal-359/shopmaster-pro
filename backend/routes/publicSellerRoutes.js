@@ -21,6 +21,9 @@ const { availabilityOf } = require('../utils/availability');
 
 const router = express.Router();
 
+/** One page of a shop: the same number the main list shows. */
+const PER_PAGE = 24;
+
 const Seller = require('../models/Seller');
 const Product = require('../models/Product');
 const Category = require('../models/Category');
@@ -70,6 +73,15 @@ router.get('/:handle', async (req, res) => {
       category: { $in: browsable },
     };
 
+    /*
+     * Every product has to be reachable (27 Dec 2026). The first 24 were all
+     * this ever sent, under a header that said "33 products" - the other nine
+     * could not be found from the shop's own page. Anything that is not a
+     * whole page number is page 1.
+     */
+    const asked = Number(req.query.page);
+    const page = Number.isSafeInteger(asked) && asked > 0 ? asked : 1;
+
     // On a break (utils/vacation): the count stays (the shop is not empty), the grid does not.
     const shopBreak = require('../utils/vacation').breakOf(seller);
     const [products, count, rating] = await Promise.all([
@@ -83,8 +95,11 @@ router.get('/:handle', async (req, res) => {
         // says "Same-day in Jaipur" over a shop of made-to-order work is a promise
         // the shop cannot keep (12 Oct 2026).
         .select('name slug price salePrice saleStartsAt saleEndsAt mrp images avgRating totalReviews stock reserved processingDays')
-        .sort({ createdAt: -1 })
-        .limit(24)
+        // `_id` breaks a tie, or two products made in the same second may swap
+        // between page 1 and page 2 and one of them is never seen.
+        .sort({ createdAt: -1, _id: 1 })
+        .skip((page - 1) * PER_PAGE)
+        .limit(PER_PAGE)
         .lean(),
       Product.countDocuments(filter),
       /*
@@ -177,6 +192,8 @@ router.get('/:handle', async (req, res) => {
        * held in checkouts, which is real work, not a display detail.
        */
       products: products.map((product) => ({ ...product, availability: availabilityOf(product) })),
+      currentPage: page,
+      totalPages: shopBreak ? 0 : Math.ceil(count / PER_PAGE),
     });
   } catch (error) {
     console.error('PUBLIC SELLER ERROR:', error.message);

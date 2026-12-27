@@ -21,6 +21,7 @@
 const User = require('../models/User');
 const Address = require('../models/Address');
 const Seller = require('../models/Seller');
+const capabilities = require('../utils/capabilities');
 
 const RETAIN_DAYS = 365;
 
@@ -32,7 +33,9 @@ const scrubDeletedAccounts = async ({ now = new Date(), retainDays = RETAIN_DAYS
   for (const u of due) {
     const a = await Address.updateMany({ userId: u._id }, { $set: { phoneNumber: '0000000000', street: '-', landmark: '' } });
     addresses += a.modifiedCount || 0;
-    if (u.role === 'seller') {
+    // Asked of the account, not its `role`: a customer who opened a shop keeps the
+    // customer role (becomeSeller), and their PAN and bank account stayed for good.
+    if ((await capabilities.capabilitiesFor(u)).seller) {
       const s = await Seller.updateMany({ userId: u._id }, { $set: { 'bankDetails.accountNumber': '', 'bankDetails.ifscCode': '', 'bankDetails.accountHolderName': '', 'bankDetails.bankName': '', 'application.pan': '' } });
       sellers += s.modifiedCount || 0;
     }

@@ -146,6 +146,22 @@ describe('running a job', () => {
     expect(res.body.result).toMatchObject({ sent: 1 });
   });
 
+  it("sends the Saturday digest, and says only that it went - Actions' log is public", async () => {
+    const digest = require('../jobs/weeklyDigest');
+    const original = digest.sendWeeklyDigest;
+    digest.sendWeeklyDigest = vi.fn(async () => ({ sent: 1, data: { sales: 98765, payableTotal: 4321 } }));
+    try {
+      const res = await post('weekly-digest', GOOD);
+
+      expect(res.status).toBe(200);
+      expect(digest.sendWeeklyDigest).toHaveBeenCalledTimes(1);
+      expect(res.body.result).toEqual({ sent: 1 });
+      expect(JSON.stringify(res.body)).not.toContain('98765');
+    } finally {
+      digest.sendWeeklyDigest = original;
+    }
+  });
+
   it('refuses a job name it does not know, rather than doing nothing quietly', async () => {
     const res = await post('delete-everything', GOOD);
 

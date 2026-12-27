@@ -80,14 +80,17 @@ jobs:
           KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
         run: |
           install -m 600 /dev/null box.key && printf '%s\n' "$KEY" > box.key
-          # The export's own log goes to stderr so stdout is the tarball alone.
+          # stdout is the tarball alone. The export's own report - how many orders
+          # and customers there are, and the database's name - goes nowhere: this
+          # log is public (27 Dec 2026). If it fails, the reason stays on the box:
+          #   docker compose exec api cat /tmp/backup.err
           ssh -i box.key -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 "ubuntu@$HOST" \
-            'cd /srv/shopmaster && docker compose exec -T api sh -c "rm -rf /tmp/backup && node backupDb.js --out /tmp/backup 1>&2 && tar czf - -C /tmp backup"' \
+            'cd /srv/shopmaster && docker compose exec -T api sh -c "rm -rf /tmp/backup && { node backupDb.js --out /tmp/backup >/dev/null 2>/tmp/backup.err || { echo export failed - the reason is on the box, in the api container: /tmp/backup.err >&2; exit 1; }; } && tar czf - -C /tmp backup"' \
             > backup.tar.gz
           rm -f box.key
-          ls -l backup.tar.gz
           # A tarball with fewer than three files is a failure, not a backup.
           [ "$(tar tzf backup.tar.gz | grep -c '\.json$')" -ge 3 ]
+          echo "backup ok, $(wc -c < backup.tar.gz | tr -d ' ') bytes"
 
       - name: encrypt
         if: steps.gate.outputs.go == 'true'
@@ -98,8 +101,14 @@ jobs:
             -in backup.tar.gz -out backup.tar.gz.enc -pass env:PASS
           rm -f backup.tar.gz
           ls -l backup.tar.gz.enc
+          # Can it be opened again? The list goes to a file and is counted, the
+          # same three-file floor as above. It used to end in `| head -3`, and a
+          # pipe answers for its LAST command only: head is happy with nothing,
+          # so a backup nobody could decrypt passed this check (27 Dec 2026).
+          set -o pipefail
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
-            -in backup.tar.gz.enc -pass env:PASS | tar tzf - | head -3
+            -in backup.tar.gz.enc -pass env:PASS | tar tzf - > restored.txt
+          [ "$(grep -c '\.json$' restored.txt)" -ge 3 ]
 
       - name: stamp
         if: steps.gate.outputs.go == 'true'

@@ -18,6 +18,7 @@ ORDERS
 - A customer pays online (Razorpay: UPI, cards, netbanking, wallets) or chooses cash on delivery (COD). A prepaid order that was never paid is an abandoned checkout, not an order - sellers never see it.
 - An order may contain items from several sellers; each seller has their own parcel ("fulfilment") with its own status: pending → processing → shipped → delivered; or cancelled; or returned. The order's overall status follows its parcels.
 - The seller must dispatch within ${RULES.dispatchDays} working days. On the order page, "Book courier and ship" books Shiprocket (pan-India) or Borzo (same-day, within Jaipur) and the rider collects from the seller's pickup address; the rider brings the label. The customer is emailed at each step and can track scans on their order page.
+- An order the shop has not sent by its date: the shop, the customer and the admin are told; the customer may wait or cancel. ${RULES.cancelLateAfterDays ? `${RULES.cancelLateAfterDays} days after that date it is cancelled by itself and an online payment is refunded; the shop is warned three days before and pays no charge for it.` : 'It is not cancelled by itself.'}
 - Stock is reserved when an order is placed and consumed when it is paid/shipped; a cancel releases it.
 
 CANCELLATIONS

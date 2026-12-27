@@ -250,3 +250,36 @@ describe('which part of the page the photographs may come from', () => {
     expect(picked[0]).toContain('aaaaaaaaaa');
   });
 });
+
+describe('pasting the link after picking a category', () => {
+  /*
+   * It always failed: the controller populated `parent`, the field is
+   * `parentCategory`, and Mongoose refuses a path the schema does not have.
+   * The double refuses it the same way.
+   */
+  it('reads the category with its parent, by the name the schema has', async () => {
+    const Category = require('../models/Category');
+    const AiUsage = require('../models/AiUsage');
+    const category = { _id: '6a93cf86fbb4f39f4a6d55dc', name: 'Rings', parentCategory: { name: 'Jewellery' } };
+    const q = {
+      populate(path) {
+        if (!Category.schema.path(path)) throw new Error(`Cannot populate path \`${path}\` because it is not in your schema`);
+        return q;
+      },
+      lean: async () => category,
+    };
+    vi.spyOn(Category, 'findById').mockReturnValue(q);
+    vi.spyOn(AiUsage, 'record').mockResolvedValue({});
+    vi.spyOn(AiUsage, 'findOne').mockReturnValue({ lean: async () => null, select: () => ({ lean: async () => null }) });
+    vi.spyOn(require('../models/Seller'), 'findOne').mockReturnValue({ select: () => ({ lean: async () => null }) });
+    const read = vi.spyOn(require('../utils/ai/importListing'), 'importListing').mockResolvedValue({ ok: true, draft: { name: 'Ring' }, via: 'test' });
+
+    const { importFromUrl } = require('../controllers/aiController');
+    const res = { code: 200, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+    await importFromUrl({ user: { _id: '6a93cf88fbb4f39f4a6d5618', role: 'seller' }, body: { url: 'https://shop.test/p/1', categoryId: category._id } }, res);
+
+    expect(res.body).toMatchObject({ draft: { name: 'Ring' } });
+    expect(read.mock.calls[0][0].category).toBe(category);
+    vi.restoreAllMocks();
+  });
+});

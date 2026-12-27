@@ -36,7 +36,9 @@ export default function CardActions({ productId, name, price, href, inStock }) {
   const go = async (e, buy) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!signedIn) return router.push(`/login?next=${encodeURIComponent(buy ? '/checkout' : href)}`);
+    // Both come back to the product. "Buy now" used to come back to /checkout,
+    // where nothing had been added - the shopper signed in and lost the piece.
+    if (!signedIn) return router.push(`/login?next=${encodeURIComponent(href)}`);
     if (busy) return undefined;
     setBusy(buy ? 'buy' : 'add');
     try {

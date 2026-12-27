@@ -18,6 +18,11 @@ services:
     environment:
       NODE_ENV: production
       PORT: "5000"
+      # GitHub Actions keeps the timetable (scheduled-jobs.yml), so the timer inside
+      # the API stands down (jobs/cronJobs). Said here and not only in env/api.env:
+      # bootstrap.sh's template never had it, and a box set up again without it would
+      # send every seller two low-stock mails and the admin two digests (27 Dec 2026).
+      USE_EXTERNAL_CRON: "true"
       # Settings save -> the web drops its cached copy at once (utils/webRevalidate).
       # The shared token is WEB_REVALIDATE_TOKEN in env/api.env = REVALIDATE_TOKEN in env/web.env.
       WEB_INTERNAL_URL: http://web:3000

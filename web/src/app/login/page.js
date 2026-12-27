@@ -1,6 +1,7 @@
 import LoginForm from '@/components/auth/LoginForm';
 import GoogleButton from '@/components/auth/GoogleButton';
 import AuthShell from '@/components/auth/AuthShell';
+import { safeNext } from '@/lib/safeNext';
 
 export const metadata = {
   title: 'Sign in',
@@ -21,13 +22,8 @@ export default async function LoginPage({ searchParams }) {
   const params = await searchParams;
   const raw = Array.isArray(params.next) ? params.next[0] : params.next;
 
-  /*
-   * Only a path on this site. `?next=https://evil.example` would otherwise turn
-   * our own sign-in form into an open redirect - the standard way a phishing
-   * link borrows a real domain's credibility. Two leading slashes are rejected
-   * as well: //evil.example is a protocol-relative URL.
-   */
-  const next = typeof raw === 'string' && /^\/(?!\/)/.test(raw) ? raw : '/';
+  // Only a path on this site, never an open redirect - the rule and its reasons are in lib/safeNext.
+  const next = safeNext(raw);
 
   return (
     <AuthShell title="Sign in" subtitle="To see your orders, your cart and your addresses.">

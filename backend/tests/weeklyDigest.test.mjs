@@ -13,11 +13,12 @@
  *   Both numbers are worth knowing, so the digest now carries both and says
  *   which is which.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRequire } from 'module';
+import { chainableQuery } from './helpers/testDouble.mjs';
 
 const require = createRequire(import.meta.url);
-const { render } = require('../jobs/weeklyDigest');
+const { render, sendWeeklyDigest } = require('../jobs/weeklyDigest');
 
 const digest = (over = {}) => ({
   since: new Date('2026-09-24'),
@@ -55,5 +56,57 @@ describe('what the admin is told about money waiting', () => {
 
     expect(html).not.toContain('ready for');
     expect(html).not.toContain('not marked paid');
+  });
+});
+
+/*
+ * `sent` used to go up whether or not the mail left: sendSafeEmail swallows
+ * every failure, so a week with the mail provider down reported "sent: 1" and
+ * the Saturday run was green (27 Dec 2026).
+ */
+describe('whether the week was really sent', () => {
+  const realFetch = global.fetch;
+  let refuses;
+  let admins;
+  let errors;
+
+  beforeEach(() => {
+    refuses = [];
+    admins = [{ _id: 'a1', email: 'one@example.com' }, { _id: 'a2', email: 'two@example.com' }];
+    for (const name of ['Order', 'Product', 'Seller']) vi.spyOn(require(`../models/${name}`), 'find').mockImplementation(() => chainableQuery([]));
+    for (const name of ['Order', 'Product', 'Seller', 'Payout', 'Review', 'User']) vi.spyOn(require(`../models/${name}`), 'countDocuments').mockResolvedValue(0);
+    vi.spyOn(require('../models/User'), 'find').mockImplementation(() => chainableQuery(admins));
+    vi.spyOn(require('../utils/google/searchConsole'), 'queries').mockResolvedValue({ ok: false });
+    vi.spyOn(require('../utils/settlements'), 'weekSettlement').mockRejectedValue(new Error('not in a test'));
+    errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    // The mail provider itself, so everything of ours in between is real.
+    global.fetch = vi.fn(async (_, init) => {
+      const to = JSON.parse(init.body).to[0].email;
+      return refuses.includes(to)
+        ? { ok: false, status: 401, text: async () => `Maximum credits exceeded for ${to}` }
+        : { ok: true, status: 201, text: async () => '{}' };
+    });
+  });
+  afterEach(() => { global.fetch = realFetch; vi.restoreAllMocks(); });
+
+  it('counts the mails that went, and one bad address does not stop the rest', async () => {
+    refuses = ['one@example.com'];
+    expect((await sendWeeklyDigest()).sent).toBe(1);
+  });
+
+  it('fails when not one went, without putting an address in the reason', async () => {
+    refuses = ['one@example.com', 'two@example.com'];
+    // The reason is printed in a public Actions log (controllers/jobsController).
+    const err = await sendWeeklyDigest().catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toMatch(/no admin/i);
+    expect(err.message).not.toContain('@');
+    expect(errors.mock.calls.flat().join(' ')).toMatch(/Maximum credits exceeded/);
+  });
+
+  it('fails when there is no admin to send it to', async () => {
+    admins = [];
+    await expect(sendWeeklyDigest()).rejects.toThrow(/no admin/i);
   });
 });

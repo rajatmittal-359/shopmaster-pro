@@ -137,13 +137,22 @@ exports.googleProductFeed = async (req, res) => {
      *   misrepresentation suspension. The flag is gone; `audience` decides.
      */
     const audience = req.feedAudience === 'sellers' ? 'sellers' : 'own';
-    const filter = await require('../utils/hiddenSellers').withoutHiddenSellers({ isActive: true, isDeleted: { $ne: true } });
+    const filter = { isActive: true, isDeleted: { $ne: true } };
 
     {
       const Seller = require('../models/Seller');
       const own = await Seller.find({ isPlatformOwned: true }).select('userId').lean();
       const ids = own.map((s) => s.userId);
-      filter.sellerId = audience === 'sellers' ? { $nin: ids } : { $in: ids };
+      /*
+       * Suspended shops and shops on a break stay out of BOTH feeds
+       * (27 Dec 2026). Splitting the feed in two replaced `filter.sellerId`
+       * whole and took the hidden-shop filter with it, so Google went on
+       * advertising goods whose page said "not found". The two lists are
+       * joined here because each audience needs them joined differently.
+       */
+      const hidden = await require('../utils/hiddenSellers').hiddenSellerIds();
+      const isHidden = new Set(hidden.map(String));
+      filter.sellerId = audience === 'sellers' ? { $nin: [...ids, ...hidden] } : { $in: ids.filter((id) => !isHidden.has(String(id))) };
     }
 
     const products = await withShop(

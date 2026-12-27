@@ -130,7 +130,7 @@ describe('the goods coming back', () => {
    */
   it('changes nothing when the refund fails', async () => {
     refunds.refundPayment = vi.fn(async () => {
-      throw new Error('gateway down');
+      throw Object.assign(new Error('refused'), { statusCode: 400, error: { description: 'The payment cannot be refunded' } });
     });
     const order = orderWith();
 

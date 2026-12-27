@@ -10,6 +10,7 @@ const mongoose = require('mongoose');
 
 const app = require('../app');
 const Cart = require('../models/Cart');
+const Seller = require('../models/Seller');
 const User = require('../models/User');
 const Product = require('../models/Product');
 const Address = require('../models/Address');
@@ -56,6 +57,9 @@ const makeProduct = () => ({
 });
 
 beforeEach(() => {
+  // Every shop here is open (utils/vacation asks before a line goes in).
+  originals.sellerFind = Seller.find;
+  Seller.find = vi.fn(() => chainableQuery([]));
   originals.userFindById = User.findById;
   originals.cartFindOne = Cart.findOne;
   originals.cartCreate = Cart.create;
@@ -85,6 +89,7 @@ beforeEach(() => {
 
 afterEach(() => {
   User.findById = originals.userFindById;
+  Seller.find = originals.sellerFind;
   Cart.findOne = originals.cartFindOne;
   Cart.create = originals.cartCreate;
   Product.findById = originals.productFindById;
@@ -231,5 +236,17 @@ describe('checkout independently revalidates stock', () => {
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/insufficient stock/i);
     expect(Order.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('"Buy now" on a product card, signed out', () => {
+  // It went to sign-in and then to /checkout without the piece in the bag
+  // (27 Dec 2026). The card promises "come back to the product".
+  it('comes back to the product, never to an empty checkout', async () => {
+    const { readFileSync } = await import('fs');
+    const card = readFileSync(new URL('../../web/src/components/product/CardActions.jsx', import.meta.url), 'utf8');
+    const signIn = card.split('\n').find((l) => l.includes('/login?next='));
+    expect(signIn).toContain('encodeURIComponent(href)');
+    expect(signIn).not.toContain('/checkout');
   });
 });

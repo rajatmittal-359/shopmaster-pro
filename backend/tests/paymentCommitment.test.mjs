@@ -251,6 +251,61 @@ describe('paid but unfulfillable - the money-loss scenario', () => {
   });
 });
 
+/*
+ * Money for an order that can no longer be sent (27 Dec 2026). "Paid and
+ * cancelled" was meant to mean "refund owed", and nothing read it: the retry
+ * job looks for `queued`, so the promise below was kept only if the customer
+ * complained.
+ */
+describe('money for a dead order is owed, and somebody is told', () => {
+  let admins;
+  let retry;
+  let bell;
+  beforeEach(() => {
+    admins = vi.spyOn(require('../utils/notify'), 'notifyAdmins').mockResolvedValue([]);
+    retry = vi.spyOn(require('../utils/refundQueue'), 'retryQueued').mockResolvedValue({});
+    bell = vi.spyOn(require('../utils/notifySeller'), 'newOrder').mockResolvedValue();
+  });
+  afterEach(() => vi.restoreAllMocks());
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+
+  const owed = async () => {
+    expect(unfulfillableWrites[0]).toMatchObject({ refundStatus: 'queued', refundAmount: 1500, 'items.$[].status': 'cancelled', 'fulfilments.$[].status': 'cancelled' });
+    await tick();
+    expect(retry).toHaveBeenCalledWith({ orderId: ORDER_ID });
+    expect(admins).toHaveBeenCalledWith(expect.objectContaining({ category: 'orders' }));
+    expect(bell).not.toHaveBeenCalled();
+  };
+
+  it('when the last piece went to somebody else', async () => {
+    productStock = 1;
+    expect((await verify()).status).toBe(409);
+    await owed();
+  });
+
+  it('when the order was cancelled while the payment window was open', async () => {
+    orderDoc.status = 'cancelled';
+    const res = await verify();
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ paymentCaptured: true, refundRequired: true });
+    expect(res.body.message).toMatch(/cancelled/i);
+    expect(stockOps).toHaveLength(0);
+    await owed();
+  });
+
+  it('and a second callback for it does not say the order is confirmed', async () => {
+    Object.assign(orderDoc, { status: 'cancelled', paymentStatus: 'paid' });
+    const res = await verify();
+    expect(res.status).toBe(409);
+    expect(res.body.message).toMatch(/refund/i);
+  });
+
+  it('a payment that comes after its hold lapsed cannot take a unit held for another buyer', async () => {
+    await verify();
+    expect(JSON.stringify(stockOps[0].filter.$expr)).toMatch(/reserved/);
+  });
+});
+
 describe('exact-stock boundary', () => {
   it('commits when stock exactly equals the quantity ordered', async () => {
     productStock = 2;

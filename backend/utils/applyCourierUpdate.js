@@ -1,4 +1,6 @@
 const { normaliseCourierStatus, FULFILMENT_STATE } = require('./courierStatus');
+const { clearCourier } = require('./deliveryTruth');
+const { settleCod } = require('./orderMoney');
 
 /**
  * Writing a courier's word onto a parcel.
@@ -132,6 +134,22 @@ const applyCourierUpdate = (order, fulfilment, update = {}) => {
     return { changed: false, was, now: was, events: [] };
   }
 
+  if (mapped === 'cancelled') {
+    /*
+     * The BOOKING is cancelled, not the sale (27 Dec 2026). This closed the
+     * order: a customer who had paid read "cancelled", got no refund because
+     * nobody had cancelled anything, and the shop was never told to book again.
+     * The parcel goes back to the shop. An exchange parcel only rings the bell:
+     * its stock has left the shelf, so the admin settles that one.
+     */
+    if (was !== 'shipped') return { changed: false, was, now: was, events: [] };
+    if (fulfilment.replacementStage !== 'shipped') {
+      clearCourier(order, fulfilment);
+      fulfilment.status = 'processing';
+    }
+    return { changed: fulfilment.status !== was, was, now: fulfilment.status, events: ['courier_cancelled'] };
+  }
+
   const next = FULFILMENT_STATE[mapped];
 
   // Never walk a parcel backwards. Couriers resend events, and out-of-order
@@ -170,19 +188,11 @@ const applyCourierUpdate = (order, fulfilment, update = {}) => {
      * the only honest signal that the cash exists. Marked only when the WHOLE
      * basket has been handed over: in a split order one seller delivering says
      * nothing about the other's parcel, and the customer pays per parcel.
+     * Asked on 'returned' as well (below): the last open parcel coming back
+     * undelivered is what finishes the basket for the shop that did deliver.
      */
-    const everyPartDone = order.fulfilments
-      .filter((f) => f.status !== 'cancelled')
-      .every((f) => ['delivered', 'returned'].includes(f.status));
-
-    if (
-      order.paymentMethod === 'cod' &&
-      order.paymentStatus === 'pending' &&
-      everyPartDone
-    ) {
-      order.paymentStatus = 'paid';
-    }
   }
+  if (['delivered', 'returned'].includes(next)) settleCod(order);
 
   if (next === 'returned' && !fulfilment.returnedAt) {
     fulfilment.returnedAt = when;

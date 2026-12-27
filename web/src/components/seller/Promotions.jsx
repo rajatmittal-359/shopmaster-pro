@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useT } from '@/lib/i18n';
 import { toast } from 'sonner';
 import { authedFetch } from '@/lib/client';
+import { endOfIndianDay } from '@/lib/indianDay';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -64,7 +65,7 @@ export default function Promotions() {
     e.preventDefault();
     setSaving(true);
     try {
-      const body = { ...form, code: form.code.trim().toUpperCase(), validUntil: form.validUntil ? new Date(`${form.validUntil}T23:59:59`).toISOString() : null };
+      const body = { ...form, code: form.code.trim().toUpperCase(), validUntil: endOfIndianDay(form.validUntil) };
       const d = await authedFetch('/seller/coupons', { method: 'POST', body });
       setCoupons((c) => [d.coupon, ...(c || [])]);
       setForm(EMPTY);

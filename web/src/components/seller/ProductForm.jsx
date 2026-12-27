@@ -7,6 +7,7 @@ import { authedFetch } from '@/lib/client';
 import { toast } from 'sonner';
 import { getCategories, getSellerRules } from '@/lib/api';
 import { validateProduct } from '@/lib/validate';
+import { stockToSend, toNumber } from '@/lib/stockToSend';
 import { currentStep, stepStateOf } from '@/lib/formSteps';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -68,17 +69,6 @@ import { useT } from '@/lib/i18n';
  */
 /* An exempt account has no cap: show ∞, not a blank. */
 const left = (n) => (n === null || n === undefined ? '∞' : n);
-
-/**
- * "₹1,250", " 1250 " and "1250" are all 1250. An empty box is null - never
- * 0, which is a price - and anything that is not a number is null too, so a
- * typo is refused by name instead of arriving at the server as NaN.
- */
-const toNumber = (v) => {
-  if (v === '' || v === null || v === undefined) return null;
-  const n = Number(String(v).replace(/[₹,\s]/g, ''));
-  return Number.isFinite(n) ? n : null;
-};
 
 const EMPTY = {
   returnMode: '',
@@ -333,6 +323,7 @@ export default function ProductForm({ productId, copyFromId }) {
    */
   const [leaving, setLeaving] = useState(null); // null | 'cancel' | 'back'
   const loadedSnapshot = useRef(null);
+  const openedStock = useRef(undefined); // the figure this form was opened with (lib/stockToSend)
   const [form, setForm] = useState(EMPTY);
   const [photos, setPhotos] = useState([]); // [{ src, kind: 'existing' | 'new' }], in display order
   // One optional clip: keep / replace / remove, said exactly once on save (see VideoSlot).
@@ -428,6 +419,7 @@ export default function ProductForm({ productId, copyFromId }) {
         if (productId) {
           const product = await load(productId);
           if (cancelled) return;
+          openedStock.current = product.stock;
           setForm({ ...EMPTY, ...product, processingDays: product.processingDays ?? '', video: undefined, category: product.category?._id || product.category || '' });
           setPhotos((product.images || []).map((src) => ({ src, kind: 'existing' })));
           setVideo({ existing: product.video?.url ? product.video : null, next: null, nextFile: null, removed: false });
@@ -773,7 +765,7 @@ export default function ProductForm({ productId, copyFromId }) {
       */
       price: toNumber(form.price),
       mrp: toNumber(form.mrp),
-      stock: toNumber(form.stock),
+      stock: stockToSend({ editing: Boolean(productId), opened: openedStock.current, typed: form.stock }),
       lowStockThreshold: form.lowStockThreshold === '' || form.lowStockThreshold === null ? 10 : Number(form.lowStockThreshold),
       // '' = the rulebook's dispatch time; a number = made to order, shown on the page.
       processingDays: form.processingDays === '' || form.processingDays === null ? null : Number(form.processingDays),

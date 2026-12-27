@@ -215,8 +215,21 @@ Before you answer, check three things: (1) the first line is the answer itself -
     console.warn(`assistant: gate repaired ${r.model}: ${verdict.problems.join(', ')}`);
     return { ...out, answer: repair(cleaned, verdict), quality: [...verdict.problems, ...verdict.cosmetic] };
   };
-  // A missing key is a reason to take the next road, not to stop (Render had Groq before Gemini, 13 Sep).
-  const retryable = (reason) => /429|quota|rate|reach|503|502|nothing|never answered|not set/i.test(reason || '');
+  /*
+   * ANY failure of a road is a reason to take the next one (27 Dec 2026).
+   *   There used to be a list here - 429, 502, 503, a missing key - and
+   *   whatever was not on it ended the question: a 500, a 504 or a 403 from
+   *   Gemini, with four healthy roads behind it. The next company does not
+   *   share the first one's fault, whatever its number, so there is no list to
+   *   keep. Only 'gemini' mode stops there, because that is what it asks for.
+   *
+   *   And a road fails in two ways. It says why (`reason`), or it answers and
+   *   the gate refuses - then `accept` has already written the reason down and
+   *   there is none on the answer. Reading it anyway crashed the question.
+   */
+  const failed = (road, r) => {
+    if (!r.ok) failures.push(`${road}: ${String(r.reason || 'no reason given').slice(0, 60)}`);
+  };
 
   if (textModel !== 'nano') {
     // Road 1 - Gemini with tools, full prompt.
@@ -224,17 +237,17 @@ Before you answer, check three things: (1) the first line is the answer itself -
     let r = await generateWithTools([...turns(1200), { role: 'user', parts: [{ text: buildPrompt({ compact: false }) }] }], withTools);
     // 'gemini' mode never leaves Google: a gate failure there is repaired, not re-routed.
     if (r.ok) { const a = await accept(r, {}, { last: textModel === 'gemini' }); if (a) return a; }
-    if (!r.ok && (textModel === 'gemini' || !retryable(r.reason))) return { ok: false, reason: r.reason };
-    if (!r.ok) failures.push(`gemini: ${r.reason.slice(0, 60)}`);
+    if (!r.ok && textModel === 'gemini') return { ok: false, reason: r.reason };
+    failed('gemini', r);
 
     // Road 1b - Gemini flash-lite, same tools. Its free quota is separate from
     // flash's (14 Sep 2026: flash said "free_tier_requests, limit: 20" while
     // lite answered at once) - a second Gemini before we leave Google's tools.
-    // Lite is tried when flash is out of quota - or when flash answered and the gate refused it.
-    if (r.ok || /429|quota/i.test(r.reason)) {
-      r = await generateWithTools([...turns(1200), { role: 'user', parts: [{ text: buildPrompt({ compact: false }) }] }], { ...withTools, model: process.env.GEMINI_LITE_MODEL || 'gemini-3.5-flash-lite' });
-      if (r.ok) { const a = await accept(r); if (a) return a; } else failures.push(`gemini-lite: ${r.reason.slice(0, 60)}`);
-    }
+    // An overloaded flash (503, 504) is the same story: lite was answering in
+    // under a second all the while (14 Oct 2026, utils/gemini).
+    r = await generateWithTools([...turns(1200), { role: 'user', parts: [{ text: buildPrompt({ compact: false }) }] }], { ...withTools, model: process.env.GEMINI_LITE_MODEL || 'gemini-3.5-flash-lite' });
+    if (r.ok) { const a = await accept(r); if (a) return a; }
+    failed('gemini-lite', r);
 
     // Road 2 - Groq gpt-oss-120b with tools, compact prompt, two rounds at most
     // (each round re-sends the prompt against the same 8k/minute).
@@ -244,7 +257,7 @@ Before you answer, check three things: (1) the first line is the answer itself -
       console.warn(`assistant: ${failures.join('; ')} - answered by Groq ${g.model}`);
       const a = await accept(g); if (a) return a;
     }
-    failures.push(`groq: ${g.reason.slice(0, 60)}`);
+    failed('groq', g);
 
     // Road 3 - Groq compound-mini: no custom tools, but 70k tokens/minute and
     // its own web search; the full prompt fits.
@@ -253,7 +266,7 @@ Before you answer, check three things: (1) the first line is the answer itself -
       console.warn(`assistant: ${failures.join('; ')} - answered by ${c.model}`);
       const a = await accept(c, { searchedWeb: c.searchedWeb }); if (a) return a;
     }
-    failures.push(`compound: ${c.reason.slice(0, 60)}`);
+    failed('compound', c);
 
     // Road 4 - Cloudflare Workers AI (Llama 3.3 70B) with our tools, compact
     // prompt: the last road that can still look an order up (plan 2.25;
@@ -264,7 +277,7 @@ Before you answer, check three things: (1) the first line is the answer itself -
       console.warn(`assistant: ${failures.join('; ')} - answered by ${cf.model}`);
       const a = await accept(cf); if (a) return a;
     }
-    failures.push(`cloudflare: ${cf.reason.slice(0, 60)}`);
+    failed('cloudflare', cf);
   }
 
   // Road 5 - Pollinations nano, compact prompt, no tools: the prefetch and

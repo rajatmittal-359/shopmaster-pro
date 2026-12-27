@@ -12,10 +12,36 @@ const Category = require('../models/Category');
 const Product = require('../models/Product');
 const Order = require('../models/Order');
 const { cancelOrderFor } = require('../utils/cancelOrder');
+const { lateOrdersFilter, daysLate } = require('../utils/lateDispatch');
 
 /**
  * SELLER MANAGEMENT
  */
+
+/**
+ * A seller as the shops list may show it. The page never drew the account
+ * number or the PAN, but every load of it sent them to the browser for every
+ * shop (27 Dec 2026); a payout asks for its own shop's account, with the
+ * password.
+ */
+const withoutMoneyDetails = (s) => {
+  const { bankDetails, ...rest } = typeof s?.toObject === 'function' ? s.toObject() : s;
+  const pan = String(rest.application?.pan || '');
+  return pan ? { ...rest, application: { ...rest.application, pan: `••••••${pan.slice(-4)}` } } : rest;
+};
+exports.withoutMoneyDetails = withoutMoneyDetails;
+
+/**
+ * No shop sells until the courier knows where to collect from. A marketplace
+ * order that nobody can pick up is late from its first minute, and that is
+ * found out only when it has been paid for (27 Dec 2026).
+ */
+const noPickupYet = (seller) =>
+  seller.isPlatformOwned || seller.pickupAddress?.shiprocketNickname
+    ? null
+    : 'The courier does not know this shop yet. Ask the shop for its pickup address and phone, add it in Shiprocket (Settings, Pickup addresses), then put the name you gave it there under "Edit shop details for them", Shiprocket pickup nickname. After that this button works.';
+
+const accountMail = (subject, text) => ({ subject, text, html: `<p style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:16px;line-height:1.6;color:#1f2937">${esc(text)}</p><p style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:14px;color:#6b7280">ShopMaster Pro</p>` });
 
 // Get all pending sellers (awaiting approval)
 exports.getAllSellers = async (req, res) => {
@@ -33,7 +59,7 @@ exports.getAllSellers = async (req, res) => {
     const { applicationFacts } = require('../utils/applicationFacts');
     const sellers = await Promise.all(
       allSellers.map(async (s) => ({
-        ...s,
+        ...withoutMoneyDetails(s),
         // The rate that will actually be charged, and whether it is the platform's.
         commissionRate: (await require('../utils/commission').rateFor(s)).rate,
         commissionIsDefault: (await require('../utils/commission').rateFor(s)).isDefault,
@@ -63,6 +89,11 @@ exports.approveSeller = async (req, res) => {
   try {
     const { sellerId } = req.params;
 
+    const applicant = await Seller.findById(sellerId);
+    if (!applicant) return res.status(404).json({ message: 'Seller not found' });
+    const missing = noPickupYet(applicant);
+    if (missing) return res.status(400).json({ message: missing });
+
     const seller = await Seller.findByIdAndUpdate(
       sellerId,
       { isApproved: true, kycStatus: 'verified', 'application.status': 'approved', 'application.reviewedAt': new Date(), 'application.infoRequested': { reason: '', at: null } },
@@ -74,11 +105,14 @@ exports.approveSeller = async (req, res) => {
     }
 
     // The moment a shop waits for (plan 2.40): bell, push and mail, with the next step.
-    setImmediate(() => require('../utils/notify').notify({ userId: seller.userId?._id || seller.userId, role: 'seller', category: 'account', title: `${seller.businessName} is approved 🎉`, body: 'Your products can go live now. First: pickup address, then the first product.', url: '/seller', tag: `seller-approved-${seller._id}`, mail: { subject: `${seller.businessName} is approved on ShopMaster Pro`, text: 'Your shop is approved. Your products can go live now - first the pickup address, then the first product, at /seller.', html: `<p style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:16px;line-height:1.6;color:#1f2937">${esc('Your shop is approved. Your products can go live now - first the pickup address, then the first product, at /seller.')}</p><p style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:14px;color:#6b7280">ShopMaster Pro</p>` } }).catch((err) => console.error('approve notify failed:', err.message)));
+    setImmediate(() => require('../utils/notify').notify({ userId: seller.userId?._id || seller.userId, role: 'seller', category: 'account', title: `${seller.businessName} is approved 🎉`, body: 'Your products can go live now. Add the first one.', url: '/seller', tag: `seller-approved-${seller._id}`, mail: { subject: `${seller.businessName} is approved on ShopMaster Pro`, text: 'Your shop is approved. Your products can go live now - add the first one at /seller.', html: `<p style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:16px;line-height:1.6;color:#1f2937">${esc('Your shop is approved. Your products can go live now - add the first one at /seller.')}</p><p style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:14px;color:#6b7280">ShopMaster Pro</p>` } }).catch((err) => console.error('approve notify failed:', err.message)));
+
+    // Turned down earlier and approved now: its products come back at once.
+    require('../utils/hiddenSellers').forget();
 
     res.json({
       message: 'Seller approved successfully',
-      seller,
+      seller: withoutMoneyDetails(seller),
     });
   } catch (error) {
     sendError(res, error);
@@ -105,9 +139,11 @@ exports.rejectSeller = async (req, res) => {
     const rejectBody = reason ? `${reason} - you can update the application and send it again.` : 'You can update the application and send it again.';
     setImmediate(() => require('../utils/notify').notify({ userId: seller.userId?._id || seller.userId, role: 'seller', category: 'account', title: `Application not approved · ${seller.businessName}`, body: rejectBody, url: '/sell', tag: `seller-rejected-${seller._id}`, mail: { subject: `Your ShopMaster Pro application - not approved this time`, text: `${rejectBody} Update it at /sell.`, html: `<p style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:16px;line-height:1.6;color:#1f2937">${esc(`${rejectBody} Update it at /sell.`)}</p><p style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:14px;color:#6b7280">ShopMaster Pro</p>` } }).catch((err) => console.error('reject notify failed:', err.message)));
 
+    require('../utils/hiddenSellers').forget();
+
     res.json({
       message: 'Seller rejected',
-      seller,
+      seller: withoutMoneyDetails(seller),
     });
   } catch (error) {
     sendError(res, error);
@@ -156,6 +192,14 @@ exports.editSellerShop = async (req, res) => {
   try {
     const seller = await Seller.findById(req.params.sellerId);
     if (!seller) return res.status(404).json({ message: 'Seller not found' });
+    // This switch sets the commission to 0%, and the commission asks for the
+    // password (routes/adminRoutes). The rest of the form does not need it.
+    const { homeTreatment } = req.body || {};
+    if (homeTreatment !== undefined && Boolean(homeTreatment) !== Boolean(seller.homeTreatment)) {
+      let confirmed = false;
+      require('../middlewares/requireRecentAuth')(req, res, () => { confirmed = true; });
+      if (!confirmed) return undefined;
+    }
     const { applyShopSettings } = require('./sellerController');
     const live = await require('../utils/liveSettings').liveSettings().catch(() => null);
     const platformRate = live?.rules?.defaultCommissionPct ?? require('../config/sellerRules').defaultCommissionPct ?? 8;
@@ -165,6 +209,7 @@ exports.editSellerShop = async (req, res) => {
     const note = String(req.body?.note || '').trim().slice(0, 200);
     seller.adminEdits = [...(seller.adminEdits || []).slice(-19), { at: new Date(), by: req.user._id, fields: r.changed, note }];
     await seller.save();
+    if (r.changed.some((c) => c.startsWith('break '))) require('../utils/hiddenSellers').forget();
     const editBody = `${note ? `${note} - ` : ''}Check it under Settings. If this was not asked for, write to us.`;
     // Awaited, so the admin is told what actually reached the seller.
     const sent = await require('../utils/notify').notify({
@@ -187,7 +232,9 @@ exports.editSellerShop = async (req, res) => {
 exports.suspendSeller = async (req, res) => {
   try {
     const { sellerId } = req.params;
-    const { reason } = req.body;
+    const reason = String(req.body?.reason || '').trim().slice(0, 400);
+    // The shop reads it, so there has to be one.
+    if (reason.length < 4) return res.status(400).json({ message: 'Say why, in one line. The shop is told this.' });
 
     const seller = await Seller.findById(sellerId);
     if (!seller) {
@@ -195,11 +242,15 @@ exports.suspendSeller = async (req, res) => {
     }
 
     seller.status = 'suspended';
-    seller.suspensionReason = reason || '';
+    seller.suspensionReason = reason;
     await seller.save();
     require('../utils/hiddenSellers').forget();
 
-    return res.json({ message: 'Seller suspended successfully', seller });
+    // They used to find out from a panel that no longer opened.
+    const stopped = `${seller.businessName} is paused on ShopMaster Pro: ${reason}. Your products are hidden and no new orders come in. For orders you already have, please keep the parcels ready: we book the courier for you and write to you about each one. Reply to this mail to tell us what has changed, and we will look at it again.`;
+    setImmediate(() => require('../utils/notify').notify({ userId: seller.userId, role: 'seller', category: 'account', title: `Your shop is paused · ${seller.businessName}`, body: reason, url: '/seller', tag: `seller-suspended-${seller._id}-${Date.now()}`, mail: accountMail(`Your shop is paused · ${seller.businessName}`, stopped) }).catch((err) => console.error('suspend notify failed:', err.message)));
+
+    return res.json({ message: 'Shop suspended. They have been told why.', seller: withoutMoneyDetails(seller) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -215,12 +266,18 @@ exports.activateSeller = async (req, res) => {
       return res.status(404).json({ message: 'Seller not found' });
     }
 
+    const missing = noPickupYet(seller);
+    if (missing) return res.status(400).json({ message: missing });
+
     seller.status = 'active';
     seller.suspensionReason = '';
     await seller.save();
     require('../utils/hiddenSellers').forget();
 
-    return res.json({ message: 'Seller activated successfully', seller });
+    const open = `${seller.businessName} is open again on ShopMaster Pro. Your products are back in the shop and new orders can come in. Please check your stock first.`;
+    setImmediate(() => require('../utils/notify').notify({ userId: seller.userId, role: 'seller', category: 'account', title: `Your shop is open again · ${seller.businessName}`, body: 'Your products are back in the shop. Please check your stock first.', url: '/seller', tag: `seller-activated-${seller._id}-${Date.now()}`, mail: accountMail(`Your shop is open again · ${seller.businessName}`, open) }).catch((err) => console.error('activate notify failed:', err.message)));
+
+    return res.json({ message: 'The shop is open again. They have been told.', seller: withoutMoneyDetails(seller) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -513,11 +570,14 @@ exports.deleteCategory = async (req, res) => {
 // Get platform orders (paginated, optionally filtered)
 exports.getAllOrders = async (req, res) => {
   try {
-    const { status, paymentStatus, needsMe, page = 1, limit = 20 } = req.query;
+    const { status, paymentStatus, needsMe, find, page = 1, limit = 20 } = req.query;
 
     const filter = {};
     if (status) filter.status = status;
     if (paymentStatus) filter.paymentStatus = paymentStatus;
+    // One order, from an alert's link or typed in: by id or by its number.
+    const wanted = typeof find === 'string' ? find.trim().slice(0, 40) : '';
+    if (wanted) Object.assign(filter, mongoose.isValidObjectId(wanted) ? { _id: wanted } : { orderNumber: wanted.toUpperCase() });
 
     /*
      * The orders waiting on a human.
@@ -527,8 +587,10 @@ exports.getAllOrders = async (req, res) => {
      * argument existed. Meanwhile the money sits held, which is fair to nobody
      * if nobody looks.
      */
+    const now = new Date();
+    const late = lateOrdersFilter(now);
     if (needsMe === 'true') {
-      filter.fulfilments = {
+      const argued = {
         $elemMatch: {
           $or: [
             { disputeStatus: 'open' },
@@ -551,23 +613,56 @@ exports.getAllOrders = async (req, res) => {
           ],
         },
       };
+      // And a parcel its seller has simply not sent by the promised date.
+      // And money a person still has to send: see markRefundSent.
+      filter.$or = [{ fulfilments: argued }, late, { 'items.refundStatus': 'owed' }];
     }
 
     const numericLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
     const numericPage = Math.max(Number(page) || 1, 1);
 
-    const [orders, total] = await Promise.all([
-      Order.find(filter)
+    const skip = (numericPage - 1) * numericLimit;
+
+    const rows = (where, createdAt, from, many) =>
+      Order.find(where)
         .populate('customerId', 'name email')
         .populate('items.sellerId', 'name email')
-        .sort({ createdAt: -1 })
-        .limit(numericLimit)
-        .skip((numericPage - 1) * numericLimit),
-      Order.countDocuments(filter),
-    ]);
+        .populate('shippingAddressId', 'phoneNumber street landmark city state zipCode')
+        .sort({ createdAt })
+        .limit(many)
+        .skip(from);
+
+    const total = await Order.countDocuments(filter);
+    let orders;
+    if (needsMe === 'true') {
+      // Late parcels first, the longest wait on top; the rest after them, newest
+      // first. Two groups read one after the other, so a page can span both.
+      const lateOnly = { $and: [filter, late] };
+      const lateTotal = await Order.countDocuments(lateOnly);
+      const first = skip < lateTotal ? await rows(lateOnly, 1, skip, numericLimit) : [];
+      const left = numericLimit - first.length;
+      const rest = left > 0 ? await rows({ $and: [filter, { $nor: [late] }] }, -1, Math.max(skip - lateTotal, 0), left) : [];
+      orders = [...first, ...rest];
+    } else {
+      orders = await rows(filter, -1, skip, numericLimit);
+    }
+
+    // The shop beside each parcel, with a number to ring: a late parcel is
+    // settled by a phone call, and this list named neither side of it.
+    const sellerIds = [...new Set(orders.flatMap((o) => (o.fulfilments || []).map((f) => String(f.sellerId))))];
+    const shops = sellerIds.length
+      ? await Seller.find({ userId: { $in: sellerIds } }).select('userId businessName pickupAddress.phone application.phone').lean()
+      : [];
+    const shopOf = new Map(shops.map((s) => [String(s.userId), { name: s.businessName, phone: s.pickupAddress?.phone || s.application?.phone || null }]));
 
     res.json({
-      orders,
+      orders: orders.map((o) => {
+        const order = o.toObject ? o.toObject() : o;
+        return {
+          ...order,
+          fulfilments: (order.fulfilments || []).map((f) => ({ ...f, daysLate: daysLate(order, f, now), shop: shopOf.get(String(f.sellerId)) || null })),
+        };
+      }),
       total,
       currentPage: numericPage,
       totalPages: Math.ceil(total / numericLimit),
@@ -807,7 +902,9 @@ exports.cancelOrderAsAdmin = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Order not found' });
     }
 
-    if (order.shippingAwb || order.shippingOrderId) {
+    // Only a parcel still with its shop is cancelled, so only its courier matters here.
+    const truth = require('../utils/deliveryTruth');
+    if ((order.fulfilments || []).some((f) => ['pending', 'processing'].includes(f.status) && truth.hasCourier(order, f))) {
       return res.status(409).json({
         success: false,
         message: 'A courier is booked for this order. It has to be called off before the order can be cancelled.',
@@ -824,6 +921,61 @@ exports.cancelOrderAsAdmin = async (req, res) => {
       return res.status(result.status || 400).json({ success: false, message: result.message });
     }
     return res.json({ success: true, message: result.message });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * "I have sent this refund."
+ *
+ * A cash order has no payment to reverse, so its refund is a transfer somebody
+ * makes from a bank app (utils/settleReturn marks it `owed`). It stays on the
+ * admin's list until the reference is recorded here; the customer then hears it.
+ */
+exports.markRefundSent = async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    if (!mongoose.isValidObjectId(orderId)) return res.status(400).json({ success: false, message: 'Invalid order id' });
+    const reference = typeof req.body?.reference === 'string' ? req.body.reference.trim().slice(0, 60) : '';
+    if (reference.length < 4) return res.status(400).json({ success: false, message: 'Enter the UTR or UPI reference of the transfer - it is the only proof it was sent.' });
+
+    const order = await Order.findById(orderId);
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+    const lines = order.items.filter((i) => i.refundStatus === 'owed');
+    if (!lines.length) return res.status(400).json({ success: false, message: 'No refund is waiting to be sent by hand on this order.' });
+
+    const amount = Math.round(lines.reduce((n, i) => n + (i.refundAmount || 0), 0) * 100) / 100;
+    for (const item of lines) Object.assign(item, { refundStatus: 'completed', refundId: reference, refundedAt: new Date() });
+    await order.save();
+    setImmediate(() => require('../utils/notifyCustomer').refund(order, amount, true));
+    return res.json({ success: true, message: `Recorded: ₹${amount} sent. The customer has been told.` });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * Booking the courier for a shop.
+ *
+ * For a shop that has packed the parcel and cannot press the button itself.
+ * Done from the admin's own login, with a reason, so the order never says the
+ * seller did something they did not (utils/bookParcel keeps who and why).
+ */
+exports.shipOrderAsAdmin = async (req, res) => {
+  try {
+    const { sellerId } = req.body || {};
+    const reason = String(req.body?.reason || '').trim().slice(0, 300);
+
+    if (typeof sellerId !== 'string' || !mongoose.isValidObjectId(sellerId)) {
+      return res.status(400).json({ success: false, message: 'Say which shop the parcel is from' });
+    }
+    if (reason.length < 3) {
+      return res.status(400).json({ success: false, message: 'A reason is required - the shop reads it and it is kept on the order' });
+    }
+
+    const { status, body } = await require('../utils/bookParcel').bookParcel({ orderId: req.params.orderId, sellerId, by: 'admin', actorId: req.user._id, reason });
+    return res.status(status).json(body);
   } catch (error) {
     return sendError(res, error);
   }
@@ -890,6 +1042,15 @@ exports.resolveDispute = async (req, res) => {
     }
 
     const now = new Date();
+
+    // Written first, so the save that records the refund also closes the dispute.
+    // Closed by a later save, a failure between the two left it open to be decided,
+    // and paid, again. Refused below, nothing is saved.
+    for (const f of open) {
+      f.disputeStatus = inFavourOf === 'customer' ? 'resolved_customer' : 'resolved_seller';
+      f.disputeResolution = note;
+      f.disputeResolvedAt = now;
+    }
 
     if (inFavourOf === 'customer') {
       /*
@@ -958,10 +1119,14 @@ exports.resolveDispute = async (req, res) => {
       }
     }
 
-    for (const f of open) {
-      f.disputeStatus = inFavourOf === 'customer' ? 'resolved_customer' : 'resolved_seller';
-      f.disputeResolution = note;
-      f.disputeResolvedAt = now;
+    if (inFavourOf === 'seller') {
+      // The ruling ends the return as well. It stayed 'picked', which holds the
+      // payout (utils/deliveryTruth), so the shop won and was still never paid.
+      for (const f of open) {
+        if (!['requested', 'picked'].includes(f.returnStage)) continue;
+        f.returnStage = 'rejected';
+        f.returnNote = note;
+      }
     }
 
     await order.save();

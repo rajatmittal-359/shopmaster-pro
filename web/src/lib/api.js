@@ -42,7 +42,35 @@ const API = resolveApi();
  */
 const CATALOGUE_TTL = 300;
 
-const get = async (path, { revalidate = CATALOGUE_TTL, tags } = {}) => {
+/**
+ * A CLOSED PAGE HAS TO CLOSE (27 Dec 2026).
+ *
+ *   `revalidate` alone does not make five minutes the outer limit. Next hands
+ *   over the old copy, asks the API behind it, and stores the new answer ONLY
+ *   when it is a 200 (next/dist/server/lib/patch-fetch). So once a product was
+ *   hidden or its shop suspended, the 404 was thrown away on every visit and
+ *   the last good copy was served for ever - "InStock", to shoppers and to
+ *   Google, for something nobody could buy. The same rule showed a page nobody
+ *   had opened since yesterday at yesterday's price.
+ *
+ *   Two locks. The API drops the `catalogue` tag the moment something closes
+ *   (backend utils/webRevalidate). And if that call is lost, a copy past its
+ *   lifetime plus a minute is not believed: the API is asked directly, and a
+ *   404 is taken as the answer. The minute is so a page that is visited all
+ *   day keeps being refreshed in the background and never waits.
+ *
+ *   When the API does not answer, the old copy still stands - a restart must
+ *   not turn the whole shop into "not found".
+ */
+const GRACE = 60;
+const CATALOGUE = { tags: ['catalogue'], refuseOld: true };
+
+const tooOld = (res, lifetime) => {
+  const made = Date.parse(res.headers.get('date') || '');
+  return Number.isFinite(made) && Date.now() - made > (lifetime + GRACE) * 1000;
+};
+
+const get = async (path, { revalidate = CATALOGUE_TTL, tags, refuseOld = false } = {}) => {
   try {
     /*
      * A timeout here too (28 Sep 2026). `authedFetch` got one when a save
@@ -51,7 +79,11 @@ const get = async (path, { revalidate = CATALOGUE_TTL, tags } = {}) => {
      * page on "Loading…" for ever with no way back. Fifteen seconds is
      * generous for a cached catalogue read.
      */
-    const res = await fetch(`${API}${path}`, { next: { revalidate, ...(tags ? { tags } : {}) }, signal: AbortSignal.timeout(15_000) });
+    let res = await fetch(`${API}${path}`, { next: { revalidate, ...(tags ? { tags } : {}) }, signal: AbortSignal.timeout(15_000) });
+    if (refuseOld && tooOld(res, revalidate)) {
+      const now = await fetch(`${API}${path}`, { cache: 'no-store', signal: AbortSignal.timeout(15_000) }).catch(() => null);
+      if (now && (now.ok || now.status === 404)) res = now;
+    }
     /*
      * 404 is an ANSWER, not a failure: the API sends it for a category slug
      * that does not exist. Collapsing it into null would make the page show
@@ -71,7 +103,7 @@ const get = async (path, { revalidate = CATALOGUE_TTL, tags } = {}) => {
 
 /** One product, by slug or by the old ObjectId - the API accepts both. */
 export const getProduct = async (slug) => {
-  const data = await get(`/public/products/${encodeURIComponent(slug)}`);
+  const data = await get(`/public/products/${encodeURIComponent(slug)}`, CATALOGUE);
   if (!data?.product) return null; // __notFound has no .product either
 
   /*
@@ -107,7 +139,7 @@ export const getReviews = async (productId) => {
  * catalogue does, not per visitor.
  */
 export const getSimilar = async (productIdOrSlug, limit = 8) => {
-  const data = await get(`/public/products/${encodeURIComponent(productIdOrSlug)}/similar`);
+  const data = await get(`/public/products/${encodeURIComponent(productIdOrSlug)}/similar`, CATALOGUE);
   return (data?.products || []).slice(0, limit);
 };
 
@@ -120,7 +152,8 @@ export const getRecentReviews = async (limit = 6, min = 4) => {
 export const getRelated = async (categorySlug, excludeId, limit = 4) => {
   if (!categorySlug) return [];
   const data = await get(
-    `/public/products?category=${encodeURIComponent(categorySlug)}&limit=${limit + 1}`
+    `/public/products?category=${encodeURIComponent(categorySlug)}&limit=${limit + 1}`,
+    CATALOGUE
   );
   return (data?.products || []).filter((p) => p._id !== excludeId).slice(0, limit);
 };
@@ -134,7 +167,7 @@ export const getProducts = async (params = {}) => {
   const qs = new URLSearchParams(
     Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
   ).toString();
-  const data = await get(`/public/products?${qs}`);
+  const data = await get(`/public/products?${qs}`, CATALOGUE);
   if (data?.__notFound) return { notFound: true };
   return data;
 };
@@ -164,8 +197,8 @@ export const getCategories = async () => {
  * Cached like the catalogue: it is the same answer for everybody, and a shop's
  * name and rating do not change by the minute.
  */
-export const getSeller = async (userId) => {
-  const data = await get(`/public/sellers/${encodeURIComponent(userId)}`);
+export const getSeller = async (userId, page = 1) => {
+  const data = await get(`/public/sellers/${encodeURIComponent(userId)}${page > 1 ? `?page=${page}` : ''}`, CATALOGUE);
   if (!data || data.__notFound) return null;
   return data;
 };

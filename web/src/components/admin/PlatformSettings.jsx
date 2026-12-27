@@ -270,6 +270,7 @@ export default function PlatformSettings() {
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   {[
                     ['dispatchDays', 'Dispatch within (working days)'],
+                    ['cancelLateAfterDays', 'Cancel an unsent order after (days late, 0 = never)'],
                     ['returnWindowDays', 'Return window (days)'],
                     ['payoutAfterDeliveryDays', 'Payout after delivery (days)'],
                     ['disputeResponseHours', 'Dispute answer (hours)'],

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { authedFetch } from '@/lib/client';
 import { useReauth } from '@/components/common/Reauth';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -8,15 +9,18 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import ActionDialog from '@/components/common/ActionDialog';
 import DisputeBrief from '@/components/admin/DisputeBrief';
+import RefundByHand from '@/components/admin/RefundByHand';
+import { ordersPath, refundOwed } from '@/lib/adminOrders';
+import { money } from '@/lib/money';
 
 /**
  * Everything that has been ordered, and the one screen that can settle an
  * argument.
  *
  * IT OPENS ON "NEEDS ME"
- *   The API has a filter for exactly this: open disputes, returns waiting to be
- *   picked or received, replacements owed and not sent, and couriers a seller
- *   could not book. Every one of those holds somebody's money still. A list
+ *   The API has a filter for exactly this: parcels past their dispatch date,
+ *   open disputes, returns waiting to be picked or received, replacements owed
+ *   and not sent, and couriers a seller could not book. Every one of those holds somebody's money still. A list
  *   sorted by date buries them among orders that need nothing, which is how a
  *   dispute sits for a week.
  *
@@ -24,24 +28,100 @@ import DisputeBrief from '@/components/admin/DisputeBrief';
  *   Who it goes to, and why - and the why is shown to BOTH sides. The API
  *   refuses a decision shorter than three characters, which is the right rule:
  *   a ruling nobody explained is one the loser has no way to understand.
+ *
+ * A LATE PARCEL IS SETTLED BY A PHONE CALL
+ *   So a parcel that has not gone names the shop, what is in it and where it is
+ *   going, with both numbers, and the courier can be booked from here when the
+ *   shop has it packed and cannot press the button (27 Dec 2026).
+ *
+ * A LINK ABOUT ONE ORDER OPENS THAT ORDER
+ *   ?find= carries an id or an order number, and it opens on Everything: by the
+ *   time a mail is read the order may be settled, and gone from "needs me".
  */
-const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
-
 const when = (iso) =>
   new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+
+const waiting = (parcel) => ['pending', 'processing'].includes(parcel.status);
+
+/** Nobody paid: an abandoned checkout, so there is nothing to send. */
+const payable = (order) => order.paymentMethod === 'cod' || order.paymentStatus === 'paid';
+
+const sameId = (a, b) => String(a?._id || a) === String(b?._id || b);
+
+const lateBy = (days) => (days === 0 ? 'less than a day late' : `${days} ${days === 1 ? 'day' : 'days'} late`);
+
+/** Who has it, what it is, where it goes: everything needed to make the call. */
+function WaitingParcel({ order, parcel, busy, onBook }) {
+  const lines = (order.items || []).filter((i) => sameId(i.sellerId, parcel.sellerId) && i.status !== 'cancelled');
+  const to = order.shippingAddressId;
+  const phone = (number) => (
+    <a href={`tel:${number}`} className="font-medium text-brand-ink hover:underline">
+      {number}
+    </a>
+  );
+
+  return (
+    <>
+      <dl className="mt-1 grid gap-x-4 gap-y-1 rounded-lg border bg-muted/40 p-3 sm:grid-cols-[auto_1fr]">
+        {parcel.dispatchBy && (
+          <>
+            <dt className="text-muted-foreground">Ship by</dt>
+            <dd>
+              {when(parcel.dispatchBy)}
+              {parcel.daysLate != null && (
+                <span className="font-medium text-destructive"> · {lateBy(parcel.daysLate)}</span>
+              )}
+            </dd>
+          </>
+        )}
+        <dt className="text-muted-foreground">Shop</dt>
+        <dd>
+          {parcel.shop?.name || 'Not found'}
+          {parcel.shop?.phone && <> · {phone(parcel.shop.phone)}</>}
+        </dd>
+        <dt className="text-muted-foreground">Items</dt>
+        <dd>{lines.map((i) => `${i.name} × ${i.quantity}`).join(', ')}</dd>
+        <dt className="text-muted-foreground">Deliver to</dt>
+        <dd>
+          {to?.phoneNumber ? (
+            <>
+              {order.customerId?.name} · {phone(to.phoneNumber)}
+              <br />
+              {[to.street, to.landmark, to.city, to.state].filter(Boolean).join(', ')} {to.zipCode}
+            </>
+          ) : (
+            'The address is missing, so no courier can be booked'
+          )}
+        </dd>
+      </dl>
+      <Button className="mt-2" variant="outline" size="sm" disabled={busy || !to?.phoneNumber} onClick={onBook}>
+        Book the courier for the shop
+      </Button>
+    </>
+  );
+}
 
 const BLANK_DECISION = { inFavourOf: 'customer', resolution: '', goodsReturned: false };
 
 export default function AdminOrders() {
-  const [needsMe, setNeedsMe] = useState(true);
+  const router = useRouter();
+  const pathname = usePathname();
+  const find = (useSearchParams().get('find') || '').trim();
+  const [mine, setMine] = useState(true);
+  const needsMe = mine && !find;
   const [orders, setOrders] = useState([]);
   const [state, setState] = useState({ status: 'loading' });
   const [deciding, setDeciding] = useState(null);
   const [decision, setDecision] = useState(BLANK_DECISION);
   const [cancelling, setCancelling] = useState(null);
+  /** { orderId, sellerId, shop } while the admin books a courier for a shop. */
+  const [booking, setBooking] = useState(null);
+  /** The refund being recorded; kept while its dialog is shut, so a refused password does not lose the reference. */
+  const [refund, setRefund] = useState(null);
+  const [refundOpen, setRefundOpen] = useState(false);
 
-  const load = async (onlyMine = needsMe) => {
-    const data = await authedFetch(`/admin/orders?limit=50${onlyMine ? '&needsMe=true' : ''}`);
+  const load = async () => {
+    const data = await authedFetch(ordersPath({ needsMe, find }));
     setOrders(data.orders || []);
     setState({ status: 'idle' });
   };
@@ -50,7 +130,7 @@ export default function AdminOrders() {
     let cancelled = false;
     (async () => {
       try {
-        const data = await authedFetch(`/admin/orders?limit=50${needsMe ? '&needsMe=true' : ''}`);
+        const data = await authedFetch(ordersPath({ needsMe, find }));
         if (cancelled) return;
         setOrders(data.orders || []);
         setState({ status: 'idle' });
@@ -61,20 +141,45 @@ export default function AdminOrders() {
     return () => {
       cancelled = true;
     };
-  }, [needsMe]);
+  }, [needsMe, find]);
+
+  /** Either button leaves the one order a link opened. */
+  const show = (onlyMine) => {
+    setMine(onlyMine);
+    if (find) router.replace(pathname, { scroll: false });
+  };
 
   const reauth = useReauth();
   const run = async (fn) => {
     setState({ status: 'working' });
     try {
       // A ruling moves money: the API asks for the password again (step-up).
-      await reauth.run(fn);
+      const done = await reauth.run(fn);
       setDeciding(null);
       setDecision(BLANK_DECISION);
       await load();
+      // A settled order leaves this list, so say what happened to it.
+      setState({ status: 'idle', message: done?.message });
+      return null;
     } catch (err) {
       setState({ status: 'error', message: err.message });
+      return err;
     }
+  };
+
+  const recordRefund = async (reference) => {
+    // Shut while it runs: the password dialog opens over the page, not over another dialog.
+    setRefundOpen(false);
+    let saved = false;
+    const err = await run(async () => {
+      const done = await authedFetch(`/admin/orders/${refund.orderId}/refund-sent`, { method: 'POST', body: { reference } });
+      saved = true;
+      return done;
+    });
+    // Saved, and only the list failed to reload: asking again would look like the money must be sent twice.
+    if (!err || saved) return;
+    setRefund((r) => ({ ...r, error: err.code === 'reauth_cancelled' ? 'Not saved yet. It needs your password first.' : err.message }));
+    setRefundOpen(true);
   };
 
   if (state.status === 'loading') {
@@ -90,27 +195,33 @@ export default function AdminOrders() {
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        <Button variant={needsMe ? 'default' : 'outline'} size="sm" onClick={() => setNeedsMe(true)}>
+        <Button variant={needsMe ? 'default' : 'outline'} size="sm" onClick={() => show(true)}>
           Needs me
         </Button>
-        <Button variant={needsMe ? 'outline' : 'default'} size="sm" onClick={() => setNeedsMe(false)}>
+        <Button variant={needsMe || find ? 'outline' : 'default'} size="sm" onClick={() => show(false)}>
           Everything
         </Button>
+        {find && orders.length > 0 && <p className="text-sm text-muted-foreground">One order, opened from a link</p>}
         <p aria-live="polite" className="text-sm">
-          {state.status === 'error' && <span className="text-destructive">{state.message}</span>}
+          {state.message && (
+            <span className={state.status === 'error' ? 'text-destructive' : ''}>{state.message}</span>
+          )}
         </p>
       </div>
 
       {orders.length === 0 ? (
         <p className="text-muted-foreground">
-          {needsMe
-            ? 'Nothing is waiting on you - no open disputes, returns or failed bookings.'
-            : 'No orders yet.'}
+          {find
+            ? `No order matches “${find}”.`
+            : needsMe
+              ? 'Nothing is waiting on you - no late parcels, open disputes, returns, failed bookings or refunds to send.'
+              : 'No orders yet.'}
         </p>
       ) : (
         <ul className="space-y-4">
           {orders.map((order) => {
             const disputes = (order.fulfilments || []).filter((f) => f.disputeStatus === 'open');
+            const owed = refundOwed(order);
 
             return (
               <li key={order._id} className="rounded-xl border border-border p-4">
@@ -138,6 +249,21 @@ export default function AdminOrders() {
                         ? ` · booking failed: ${parcel.bookingFailedReason}`
                         : ''}
                     </p>
+
+                    {waiting(parcel) && payable(order) && (
+                      <WaitingParcel
+                        order={order}
+                        parcel={parcel}
+                        busy={state.status === 'working'}
+                        onBook={() => setBooking({ orderId: order._id, sellerId: parcel.sellerId, shop: parcel.shop?.name || 'the shop' })}
+                      />
+                    )}
+
+                    {parcel.bookedBy === 'admin' && (
+                      <p className="mt-1 text-muted-foreground">
+                        Courier booked by the platform for the shop: {parcel.bookedReason}
+                      </p>
+                    )}
 
                     {/* The referee's evidence, on the same screen as the verdict.
                         Every one of these was stored and shown to nobody, so a
@@ -226,6 +352,36 @@ export default function AdminOrders() {
                     )}
                   </div>
                 ))}
+
+                {/* Cash on delivery: no payment to reverse, so the refund is a transfer a person makes. */}
+                {owed && (
+                  <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
+                    <div className="min-w-0 flex-1 basis-64">
+                      <p className="font-medium text-amber-800 dark:text-amber-200">Refund to send by hand · {money(owed.amount)}</p>
+                      <p className="mt-0.5 text-muted-foreground">
+                        Ask {order.customerId?.name || 'the customer'} for a UPI ID or bank account
+                        {order.shippingAddressId?.phoneNumber && (
+                          <>
+                            {' '}on{' '}
+                            <a href={`tel:${order.shippingAddressId.phoneNumber}`} className="font-medium text-brand-ink hover:underline">{order.shippingAddressId.phoneNumber}</a>
+                          </>
+                        )}
+                        , send it, then record it here.
+                        {owed.cashWith.length > 0 && ` ${owed.cashWith.join(' and ')} took the cash at the door, so ask them for it.`}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={state.status === 'working'}
+                      onClick={() => {
+                        setRefund({ orderId: order._id, name: order.customerId?.name, amount: owed.amount, reference: '', error: null });
+                        setRefundOpen(true);
+                      }}
+                    >
+                      I have sent it
+                    </Button>
+                  </div>
+                )}
 
                 {/* A return held for the admin (a customer under returns_approval, or a big amount). */}
                 {(order.fulfilments || []).filter((f) => f.returnNeedsApproval && !f.returnApprovedAt && f.returnStage === 'requested').map((f) => (
@@ -378,6 +534,31 @@ export default function AdminOrders() {
             authedFetch(`/admin/orders/${id}/cancel`, { method: 'POST', body: { reason } })
           );
         }}
+      />
+
+      <ActionDialog
+        open={Boolean(booking)}
+        onOpenChange={(next) => setBooking(next ? booking : null)}
+        title={`Book the courier for ${booking?.shop || 'the shop'}`}
+        description="Ring the shop first: a rider goes to its pickup address, so the parcel must be packed. The courier charge is spent as soon as you book."
+        reasons={['The shop packed it and asked me to', 'The shop packed it but cannot open its panel']}
+        requireReason
+        confirmLabel="Book the courier"
+        busy={state.status === 'working'}
+        note="The shop is told, with this reason. The customer gets the usual shipping message."
+        onConfirm={(reason) => {
+          const { orderId, sellerId } = booking;
+          setBooking(null);
+          run(() => authedFetch(`/admin/orders/${orderId}/ship`, { method: 'POST', body: { sellerId, reason } }));
+        }}
+      />
+
+      <RefundByHand
+        open={refundOpen}
+        refund={refund}
+        onChange={(reference) => setRefund((r) => ({ ...r, reference, error: null }))}
+        onClose={() => setRefundOpen(false)}
+        onSave={recordRefund}
       />
     </div>
   );

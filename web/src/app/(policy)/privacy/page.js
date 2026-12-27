@@ -11,6 +11,15 @@ import { getSettings } from '@/lib/api';
  * MongoDB Atlas for storage. A privacy policy listing services a shop does not
  * use, or omitting ones it does, is worse than none: it is a statement of fact
  * that happens to be false.
+ *
+ * THE AI COMPANIES (27 Dec 2026)
+ *   They were missing, and a question to the assistant carries the asker's name,
+ *   email and recent orders with it. Read out of backend/utils/ai: assistant
+ *   (contextFor) and gemini for questions, transcribe and sarvam for voice,
+ *   productVectors for a search with few matches, moderate for reviews and
+ *   disputes, decisionAgent for the dispute summary, imageGen and boardRead for
+ *   a seller's pictures. Adding a provider or sending one more fact there means
+ *   changing the section below on the same day.
  */
 export const metadata = {
   title: 'Privacy policy',
@@ -24,11 +33,11 @@ export default async function PrivacyPage() {
   const BUSINESS = businessFrom(await getSettings());
   return (
     <>
-      <PolicyHeading title="Privacy policy" updated="6 September 2026" />
+      <PolicyHeading title="Privacy policy" updated="27 December 2026" />
 
       <p>
         We collect the least we can, and share it only with the companies that
-        actually deliver your order. We do not sell your data to anyone.
+        do the work described on this page. We do not sell your data to anyone.
       </p>
 
       <Section title="What we collect">
@@ -40,6 +49,10 @@ export default async function PrivacyPage() {
           </li>
           <li>Your order history.</li>
           <li>Reviews and ratings you choose to write.</li>
+          <li>
+            What you ask our assistant, and what it answered, for 90 days.
+            We do not keep voice recordings.
+          </li>
         </ul>
         <p>
           We do <strong>not</strong> store your card, UPI or bank details. Those
@@ -73,9 +86,61 @@ export default async function PrivacyPage() {
           </li>
         </ul>
         <p>
-          The site runs on Render, data is stored with MongoDB Atlas, and product
-          images are hosted by Cloudinary. We never sell your data, and we do not
+          The site runs on Amazon Web Services (AWS Lightsail) in Mumbai, data is
+          stored with MongoDB Atlas, and product images are hosted by Cloudinary. We never sell your data, and we do not
           share it for anyone else&rsquo;s advertising.
+        </p>
+      </Section>
+
+      <Section title="When AI is used" id="ai">
+        <p>
+          Some parts of the site use AI services run by other companies. We ask
+          one first and go on to the next when it cannot answer, so any of the
+          companies named here may receive what is described.
+        </p>
+        <ul className="list-disc space-y-1 pl-5">
+          <li>
+            <strong>A question to the assistant</strong> &mdash; your question
+            and the last few messages, with your name, your email address and
+            your recent orders (items, prices, payment and delivery status,
+            tracking number, any refund, return or dispute), so that it can answer about
+            your order. It goes to Google (Gemini), Groq, Cloudflare or
+            Pollinations. We do not add your address, phone number, card or bank
+            details to it, so please do not type them in.
+          </li>
+          <li>
+            <strong>Speaking instead of typing</strong> &mdash; the recording
+            goes to Groq, Sarvam AI, Cloudflare or Google to be turned into text.
+          </li>
+          <li>
+            <strong>A product search with few matches</strong> &mdash; the words
+            you searched for go to Google to find similar products, without your
+            name.
+          </li>
+          <li>
+            <strong>Reviews and disputes</strong> &mdash; the text you write is
+            checked by Groq for abuse, spam and phone numbers.
+          </li>
+          <li>
+            <strong>Help from our staff</strong> &mdash; when we look into your
+            order or a dispute, we may ask the same services in the first point
+            to summarise it. They then receive the order, your name and email
+            address, what you and the seller wrote, links to the photos you sent,
+            and a count of your past orders and returns. A person decides, not
+            the AI.
+          </li>
+          <li>
+            <strong>If you sell here</strong> &mdash; the product photos, words
+            and recordings you give to the listing tools, your questions to the
+            assistant with your shop&rsquo;s orders, payouts and products, and
+            the shop photo in your application go to these same companies. For
+            making pictures, Hugging Face and NVIDIA are used as well.
+          </li>
+        </ul>
+        <p>
+          Requests to Google and Groq can pass through Cloudflare, which keeps a
+          log of them. You do not need the assistant or the microphone to shop
+          here: you can always type, or write to us from the Help page.
         </p>
       </Section>
 

@@ -418,6 +418,18 @@ describe('settling a payout', () => {
     expect(again.netPayable).toBe(920);
   });
 
+  it('a failed transfer gives back the charges it had taken off, so the next payout takes them', async () => {
+    const payout = await makeOne();
+    const SellerCharge = require('../models/SellerCharge');
+    const kept = SellerCharge.updateMany;
+    const calls = [];
+    SellerCharge.updateMany = async (...a) => { calls.push(a); return {}; };
+    try {
+      await markPayoutFailed(payout._id, { reason: 'Bad IFSC', adminId: ADMIN });
+    } finally { SellerCharge.updateMany = kept; }
+    expect(calls).toEqual([[{ payoutId: payout._id }, { $set: { payoutId: null, claimedAt: null } }]]);
+  });
+
   it('a failed payout cannot then be marked paid', async () => {
     const payout = await makeOne();
     await markPayoutFailed(payout._id, { reason: 'Bad IFSC', adminId: ADMIN });

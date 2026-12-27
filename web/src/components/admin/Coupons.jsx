@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { authedFetch } from "@/lib/client";
+import { endOfIndianDay } from "@/lib/indianDay";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,11 +11,16 @@ import { Label } from "@/components/ui/label";
 /**
  * Discount codes.
  *
- * WHO PAYS IS A REQUIRED CHOICE
+ * THE PLATFORM PAYS FOR WHAT IS MADE HERE (27 Dec 2026)
  *   `fundedBy` decides whether the discount comes out of the platform's
  *   commission or out of the seller's earning. It is not a detail: a coupon
  *   funded by the wrong side is money taken from somebody who never agreed to
  *   spend it, and it surfaces at payout time - weeks later, as an argument.
+ *
+ *   This form used to offer "The seller" as well and could never make one: a
+ *   seller's code belongs to a shop, the form does not ask which, and the
+ *   server refused it every time. A shop makes its own in Promotions, where
+ *   the person spending the money is the person pressing the button.
  *
  * A CODE IS NEVER DELETED, ONLY SWITCHED OFF
  *   Orders that used it keep pointing at it, and the usage counts are how a
@@ -88,7 +94,8 @@ export default function Coupons() {
           usageLimit:
             form.usageLimit === "" ? undefined : Number(form.usageLimit),
           perCustomerLimit: Number(form.perCustomerLimit) || 1,
-          validUntil: form.validUntil || undefined,
+          // The last day counts whole, as in the seller's own form.
+          validUntil: endOfIndianDay(form.validUntil),
         },
       });
       setForm(BLANK);
@@ -174,16 +181,11 @@ export default function Coupons() {
             />
           </div>
           <div>
-            <Label htmlFor="cp-funded">Who pays for it</Label>
-            <select
-              id="cp-funded"
-              value={form.fundedBy}
-              onChange={set("fundedBy")}
-              className={`mt-1.5 ${selectClass}`}
-            >
-              <option value="platform">The platform</option>
-              <option value="seller">The seller</option>
-            </select>
+            <p className="text-sm font-medium">Who pays for it</p>
+            <p className="mt-1.5 text-sm">The platform</p>
+            <p className="mt-1.5 text-xs text-muted-foreground">
+              A shop makes its own codes under Promotions.
+            </p>
           </div>
         </div>
 

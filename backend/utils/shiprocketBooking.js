@@ -128,6 +128,8 @@ const bookShipment = async (order, address, weightKg, attempt = 1, opts = {}) =>
   // the order total instead would declare the shipping fee as goods value.
   const subTotal = (opts.items || order.items.filter((i) => i.status !== 'cancelled'))
     .reduce((sum, i) => sum + i.price * i.quantity, 0);
+  // Three for ₹1,000 is 333.33 each: the total is rounded once, never per piece.
+  const goodsTotal = Math.round(subTotal * 100) / 100;
 
   /*
    * Who the parcel is FOR.
@@ -200,7 +202,7 @@ const bookShipment = async (order, address, weightKg, attempt = 1, opts = {}) =>
         name: i.name,
         sku: String(i.productId?.sku || i.productId?._id || i.productId),
         units: i.quantity,
-        selling_price: i.price,
+        selling_price: Math.round(i.price * 100) / 100,
       })),
 
     /*
@@ -211,7 +213,7 @@ const bookShipment = async (order, address, weightKg, attempt = 1, opts = {}) =>
      */
     payment_method: opts.prepaid || order.paymentMethod !== 'cod' ? 'Prepaid' : 'COD',
     shipping_charges: order.shippingCharges || 0,
-    sub_total: subTotal,
+    sub_total: goodsTotal,
 
     ...DEFAULT_PARCEL_CM,
     weight: Math.max(weightKg, MIN_WEIGHT_KG),
@@ -220,11 +222,15 @@ const bookShipment = async (order, address, weightKg, attempt = 1, opts = {}) =>
   try {
     const token = await getToken();
 
-    const { data: created } = await axios.post(
-      `${BASE_URL}/orders/create/adhoc`,
-      payload,
-      { headers: authHeaders(token), timeout: 20000 }
-    );
+    // `opts.existing`: a shipment an earlier try left without a courier. It is
+    // finished, not made again - two shipments for one parcel is two pickups.
+    const { data: created } = opts.existing
+      ? { data: { order_id: opts.existing.externalOrderId, shipment_id: opts.existing.shipmentId } }
+      : await axios.post(
+          `${BASE_URL}/orders/create/adhoc`,
+          payload,
+          { headers: authHeaders(token), timeout: 20000 }
+        );
 
     if (!created || !created.shipment_id) {
       const why = String(created?.message || '');
@@ -272,7 +278,9 @@ const bookShipment = async (order, address, weightKg, attempt = 1, opts = {}) =>
           headers: authHeaders(token),
           timeout: 20000,
           params: {
-            pickup_postcode: process.env.SHIPROCKET_PICKUP_PINCODE,
+            // From the shop that is sending: the cheapest courier out of the house
+            // shop's lane is not the cheapest out of theirs.
+            pickup_postcode: opts.pickupPincode || process.env.SHIPROCKET_PICKUP_PINCODE,
             delivery_postcode: address.zipCode,
             weight: Math.max(weightKg, MIN_WEIGHT_KG),
             cod: order.paymentMethod === 'cod' ? 1 : 0,
@@ -346,7 +354,7 @@ const bookShipment = async (order, address, weightKg, attempt = 1, opts = {}) =>
        * all - the create never failed.
        */
       if (/cancel|already|exist|duplicate/i.test(why) && attempt < MAX_BOOK_ATTEMPTS) {
-        return bookShipment(order, address, weightKg, attempt + 1, opts);
+        return bookShipment(order, address, weightKg, attempt + 1, { ...opts, existing: null });
       }
 
       return {

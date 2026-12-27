@@ -80,7 +80,15 @@ describe('sending a transactional email', () => {
 
     const body = JSON.parse(global.fetch.mock.calls[0][1].body);
     // Brevo rejects a message with neither htmlContent nor a templateId.
-    expect(body.htmlContent).toBe('<p>Plain only</p>');
+    expect(body.htmlContent).toMatch(/^<p[^>]*>Plain only<\/p>$/);
+  });
+
+  it('a name or reason typed into a text mail stays text, never markup', async () => {
+    global.fetch = vi.fn(async () => okResponse());
+    await sendEmail({ to: 'buyer@example.com', subject: 'Hi', text: '<a href="https://bad.example">Tap</a>' });
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(body.htmlContent).not.toContain('<a ');
+    expect(body.htmlContent).toContain('&lt;a href=');
   });
 
   /**
@@ -126,6 +134,16 @@ describe('sending a transactional email', () => {
     await expect(
       sendEmail({ to: 'buyer@example.com', subject: 'Hi', html: '<p>Hi</p>' })
     ).rejects.toThrow(/BREVO_FROM_EMAIL/);
+  });
+
+  it('does not write the whole address into the log', async () => {
+    global.fetch = vi.fn(async () => okResponse());
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await sendEmail({ to: 'buyer.name@example.com', subject: 'Hi', html: '<p>Hi</p>' });
+    const said = log.mock.calls.flat().join(' ');
+    log.mockRestore();
+    expect(said).not.toContain('buyer.name');
+    expect(said).toContain('b***@example.com');
   });
 
   it('uses a configured sender name when one is set', async () => {

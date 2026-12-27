@@ -1,6 +1,6 @@
 # Ship to the Lightsail box (20 Sep 2026).
 #
-# Runs only after the `tests` workflow has passed on main - a build that failed
+# Runs only after the `tests` workflow has passed on a push to our own main - a build that failed
 # its tests never becomes an image. Builds the two images on GitHub's runners
 # (the box never compiles), pushes them to GHCR tagged with the commit SHA and
 # `latest`, then asks the box to release that SHA. release.sh waits for both
@@ -40,8 +40,20 @@ env:
 jobs:
   build:
     name: build images
-    # Only when tests passed (or when started by hand without a tag).
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' || github.event.workflow_run.conclusion == 'success' }}
+    # Only when tests passed for a PUSH to OUR main (or when started by hand without a tag).
+    #
+    # "branches: [main]" above is not that check (27 Dec 2026). It compares the
+    # branch NAME, and `tests` runs on pull requests too - so a stranger's fork,
+    # whose branch is also called main, would come through here with its own
+    # head_sha, be built, and go live with this repository's secrets. Hence the
+    # event, the branch and the repository the commit was pushed to, all three.
+    if: >-
+      ${{ (github.event_name == 'workflow_dispatch' && inputs.tag == '')
+      || (github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_branch == 'main'
+      && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -49,9 +49,10 @@ const dueParcel = (order, sellerId) =>
  * @param {object} opts
  * @param {string} [opts.sellerId]  when a SELLER dispatches: only their parcel
  * @param {string} opts.actorId     for the inventory audit trail
+ * @param {string} [opts.pickupLocation]  the shop's saved address at Shiprocket (utils/bookParcel.pickupFor)
  * @returns {Promise<{ok: boolean, status?: number, message: string, awb?: string}>}
  */
-const dispatchReplacement = async (order, address, { sellerId, actorId }) => {
+const dispatchReplacement = async (order, address, { sellerId, actorId, pickupLocation, pickupPincode }) => {
   const fulfilment = dueParcel(order, sellerId);
   if (!fulfilment) {
     return {
@@ -134,10 +135,14 @@ const dispatchReplacement = async (order, address, { sellerId, actorId }) => {
   const booked = await shiprocket.bookShipment(
     order,
     address,
-    parcelWeight(order),
+    parcelWeight({ items: lines }),
     1,
     {
-      reference: 'EX',
+      // Shiprocket answers a reference it knows with the shipment it already has,
+      // so in a shared basket each shop's exchange needs one of its own.
+      reference: order.fulfilments.length > 1 ? `S${order.fulfilments.indexOf(fulfilment) + 1}-EX` : 'EX',
+      pickupLocation,
+      pickupPincode,
       prepaid: true,
       items: lines,
     }

@@ -14,6 +14,9 @@ startCronJobs();
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
+
+// A deploy stops this process; whoever is mid-request gets to finish first.
+require('./utils/gracefulStop').stopOnSignals(server);

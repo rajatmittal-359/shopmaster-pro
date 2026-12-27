@@ -34,6 +34,20 @@ const authMiddleware = async (req, res, next) => {
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
+    /*
+     * Only a session opens the API (27 Dec 2026).
+     *
+     * Two other tokens are signed with the same secret: `totp`, given for a
+     * password whose authenticator code is still to come, and `reauth`, the
+     * ten-minute step-up proof. Nothing here looked at which one it was, so
+     * the half-finished sign-in was accepted as a finished one and the code
+     * could be skipped. Those two name a `purpose`; a session never does. They
+     * are read where they belong - /auth/login/totp and requireRecentAuth.
+     */
+    if (decoded.purpose) {
+      return res.status(401).json({ message: 'Please finish signing in first.', code: 'no_session' });
+    }
+
     const user = await User.findById(decoded.userId);
 
     if (!user) {

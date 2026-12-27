@@ -29,6 +29,11 @@ const LIMITS = {
   auth: { max: 20, what: 'sign-in attempts' },
   checkout: { max: 40, what: 'checkout attempts' },
   ai: { max: 40, what: 'AI requests' },
+  // The seller and admin panels (27 Dec 2026). Higher than a shopper's: one
+  // listing is six to eight calls - speak it, write it, words, questions, a
+  // picture or two - and a shop listing its shelf does ten in a sitting. A
+  // loop still meets this in seconds.
+  panelAi: { max: 120, what: 'AI requests' },
   // One person browsing hard opens maybe a few dozen product pages in a
   // quarter of an hour; 300 leaves room for a family on one router and still
   // stops a script inflating a seller's numbers.
@@ -56,5 +61,6 @@ module.exports = {
   authLimiter: limiter(LIMITS.auth),
   checkoutLimiter: limiter(LIMITS.checkout),
   aiLimiter: limiter(LIMITS.ai),
+  panelAiLimiter: limiter(LIMITS.panelAi),
   viewLimiter: limiter(LIMITS.view),
 };

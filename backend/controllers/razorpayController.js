@@ -3,7 +3,7 @@ const crypto = require("crypto");
 const mongoose = require("mongoose");
 
 const Order = require("../models/Order");
-const { priceOrder, markCouponUsed } = require("../utils/priceOrder");
+const { aboveShown, priceOrder, markCouponUsed } = require("../utils/priceOrder");
 const Cart = require("../models/Cart");
 const Product = require("../models/Product");
 const InventoryLog = require("../models/Inventory");
@@ -61,7 +61,8 @@ const commitStockForOrder = async (order, session) => {
 
     const filter = consumesHold
       ? { _id: productId, stock: { $gte: item.quantity }, reserved: { $gte: item.quantity } }
-      : { _id: productId, stock: { $gte: item.quantity } };
+      // Units another buyer is paying for right now are not this order's to take.
+      : { _id: productId, stock: { $gte: item.quantity }, $expr: { $gte: [{ $subtract: ['$stock', { $ifNull: ['$reserved', 0] }] }, item.quantity] } };
 
     const update = consumesHold
       ? { $inc: { stock: -item.quantity, reserved: -item.quantity } }
@@ -107,17 +108,22 @@ const commitStockForOrder = async (order, session) => {
 };
 
 /**
- * Record a captured payment on an order that could NOT be fulfilled.
+ * Record a captured payment on an order that will NOT be sent: its last piece
+ * went to somebody else, or it was cancelled while the payment window was open.
  *
- * The customer's money has been taken, so the payment must be recorded even
- * though the order cannot ship. `paid` + `cancelled` with no refundStatus is the
- * existing schema's way of saying "money in, order dead, refund owed" - no new
- * states are introduced. Runs outside the aborted transaction, and is itself a
- * compare-and-set so a retry cannot double-apply it.
+ * The customer's money has been taken, so the payment is recorded and the
+ * refund is OWED from this moment. It used to stop at `paid` + `cancelled`,
+ * meaning "refund owed" - but nothing read that state: the retry job looks for
+ * `queued`, no admin was told, and the page had promised a refund (27 Dec 2026).
+ * Runs outside the aborted transaction, and is itself a compare-and-set so a
+ * retry cannot double-apply it.
  */
-const recordUnfulfillablePayment = async (orderId, paymentId, signature) =>
-  Order.updateOne(
-    { _id: orderId, paymentStatus: 'pending' },
+const recordUnfulfillablePayment = async (order, paymentId, signature, why) => {
+  // Units it was holding go back on sale; asked before the lines read cancelled.
+  await releaseReservation(order).catch((err) => console.error('hold not released for', order._id, err.message));
+
+  const written = await Order.updateOne(
+    { _id: order._id, paymentStatus: 'pending' },
     {
       $set: {
         paymentMethod: 'razorpay',
@@ -125,9 +131,33 @@ const recordUnfulfillablePayment = async (orderId, paymentId, signature) =>
         razorpayPaymentId: paymentId,
         razorpaySignature: signature,
         status: 'cancelled',
+        // The order's status is derived from its parcels on every save, so a
+        // parcel left 'pending' brought the dead order back to life.
+        'items.$[].status': 'cancelled',
+        'fulfilments.$[].status': 'cancelled',
+        ...(order.status === 'cancelled' ? {} : { cancelledBy: 'platform', cancelledAt: new Date(), cancellationReason: why }),
+        refundStatus: 'queued',
+        refundAmount: order.totalAmount,
+        refundQueuedAt: new Date(),
       },
     }
   );
+  if (!written.modifiedCount) return;
+
+  setImmediate(async () => {
+    try {
+      await require('../utils/notify').notifyAdmins({ category: 'orders', title: `Paid but cannot be sent · ${order.orderNumber || order._id} · ₹${order.totalAmount}`, body: `${why}. The refund is being raised now; if Razorpay refuses, it is tried again every two hours.`, url: `/admin/orders/${order._id}`, tag: `paid-dead-${order._id}` });
+      await require('../utils/refundQueue').retryQueued({ orderId: order._id });
+    } catch (err) {
+      console.error('refund for a dead order not started yet:', order._id, err.message);
+    }
+  });
+};
+
+/** What the customer reads when they paid for an order that will not be sent. */
+const paidForNothing = (res, order, message) =>
+  res.status(409).json({ success: false, paymentCaptured: true, refundRequired: true, orderId: order._id, message });
+const CANCELLED_MEANWHILE = 'Your payment was received, but this order had already been cancelled. Your refund is on its way back to the way you paid.';
 
 // Constant-time comparison that is safe for attacker-controlled input:
 // timingSafeEqual throws when the buffers differ in length, so length is
@@ -272,6 +302,14 @@ exports.createRazorpayOrder = async (req, res) => {
     const finalAmount =
       Math.round((Math.max(0, itemsTotal - discountTotal) + shippingCharges) * 100) / 100;
 
+    // The payment window would show the new amount, but late and unexplained.
+    const changed = aboveShown(finalAmount, req.body.shownTotal);
+    if (changed) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(409).json({ success: false, totalChanged: true, message: changed });
+    }
+
     // 7) Create the Razorpay order for exactly that amount
     const razorpayOrder = await getRazorpay().orders.create({
       amount: Math.round(finalAmount * 100),
@@ -401,6 +439,9 @@ exports.verifyRazorpayPayment = async (req, res) => {
     // before any stock mutation so a replayed callback cannot double-decrement.
     if (order.paymentStatus === "paid") {
       await session.abortTransaction();
+      // The webhook may have come first and found the order dead: "already
+      // verified" would then read as "your order is confirmed".
+      if (order.status === 'cancelled') return paidForNothing(res, order, CANCELLED_MEANWHILE);
       return res.json({
         success: true,
         alreadyProcessed: true,
@@ -430,6 +471,13 @@ exports.verifyRazorpayPayment = async (req, res) => {
         success: false,
         message: "Invalid payment signature",
       });
+    }
+
+    // Cancelled while the payment window was open: the money is real, the order is not.
+    if (order.status === 'cancelled') {
+      await session.abortTransaction();
+      await recordUnfulfillablePayment(order, razorpay_payment_id, razorpay_signature, 'Paid after the order was cancelled');
+      return paidForNothing(res, order, CANCELLED_MEANWHILE);
     }
 
     // 6) Claim the order with a compare-and-set. Step 4 is a fast path; this is
@@ -483,24 +531,14 @@ exports.verifyRazorpayPayment = async (req, res) => {
       await session.abortTransaction();
       session.endSession();
 
-      await recordUnfulfillablePayment(
-        order._id,
-        razorpay_payment_id,
-        razorpay_signature
-      );
+      await recordUnfulfillablePayment(order, razorpay_payment_id, razorpay_signature, `"${stockResult.shortfall.name}" sold out before the payment came`);
 
       console.error(
         `PAYMENT CAPTURED BUT UNFULFILLABLE - order ${order._id}, ` +
           `insufficient stock for "${stockResult.shortfall.name}"`
       );
 
-      return res.status(409).json({
-        success: false,
-        paymentCaptured: true,
-        refundRequired: true,
-        orderId: order._id,
-        message: `Your payment was received, but "${stockResult.shortfall.name}" sold out before the order could be confirmed. The order has been cancelled and your payment will be refunded.`,
-      });
+      return paidForNothing(res, order, `Your payment was received, but "${stockResult.shortfall.name}" sold out before the order could be confirmed. The order has been cancelled and your payment will be refunded.`);
     }
 
     // 8) Clear cart
@@ -637,6 +675,12 @@ exports.handleRazorpayWebhook = async (req, res) => {
           return res.json({ status: 'already_processed' });
         }
         
+        if (order.status === 'cancelled') {
+          await session.abortTransaction();
+          await recordUnfulfillablePayment(order, payload.id, 'webhook', 'Paid after the order was cancelled');
+          return res.json({ status: 'captured_unfulfillable', orderId: order._id });
+        }
+
         // ✅ Claim with a compare-and-set, same as the verify path. Razorpay
         // retries webhooks, so this must be safe to receive more than once.
         const claim = await Order.updateOne(
@@ -656,9 +700,6 @@ exports.handleRazorpayWebhook = async (req, res) => {
           await session.abortTransaction();
           return res.json({ status: 'already_processed' });
         }
-        // Told once, here, because the claim above ran exactly once.
-        setImmediate(() => require('../utils/notifySeller').newOrder(order._id));
-
         // ✅ Same atomic stock commitment as the verify path. Without this the
         // webhook kept the original read-then-write decrement and could still
         // abort after capture.
@@ -667,7 +708,7 @@ exports.handleRazorpayWebhook = async (req, res) => {
         if (!stockResult.ok) {
           await session.abortTransaction();
 
-          await recordUnfulfillablePayment(order._id, payload.id, 'webhook');
+          await recordUnfulfillablePayment(order, payload.id, 'webhook', `"${stockResult.shortfall.name}" sold out before the payment came`);
 
           console.error(
             `WEBHOOK: payment captured but unfulfillable - order ${order._id}, ` +
@@ -686,6 +727,9 @@ exports.handleRazorpayWebhook = async (req, res) => {
         );
         
         await session.commitTransaction();
+        // Told once, because the claim above ran exactly once - and only now: before
+        // the commit a shop could be told to pack an order that was then refused.
+        setImmediate(() => require('../utils/notifySeller').newOrder(order._id));
 
         // The sellers' invoice numbers - after the commit, never inside it (utils/invoice).
         await require('../utils/invoice').assignInvoiceNumbers(order).catch((err) => console.error('invoice numbers not issued for', order._id, err.message));
@@ -810,32 +854,29 @@ exports.handleRazorpayWebhook = async (req, res) => {
 
       const now = new Date();
 
-      if (order.refundId === refund.id) {
-        order.refundStatus = done;
-        if (done === 'completed') order.refundedAt = now;
-      }
-
-      for (const item of order.items) {
-        if (item.refundId === refund.id) {
-          item.refundStatus = done;
-          if (done === 'completed') item.refundedAt = now;
-        }
-      }
-
-      await order.save();
+      /*
+       * Straight into the fields that still carry THIS refund (27 Dec 2026).
+       * Saving the copy read above wrote its other fields' news over whatever a
+       * cancel had just saved: "queued" became "completed", and the second part
+       * of the money was never asked for.
+       */
+      const at = done === 'completed' ? { refundedAt: now } : {};
+      const put = (prefix) => Object.fromEntries(Object.entries({ refundStatus: done, ...at }).map(([k, v]) => [prefix + k, v]));
+      await Order.updateOne({ _id: order._id, refundId: refund.id }, { $set: put('') });
+      await Order.updateOne({ _id: order._id, 'items.refundId': refund.id }, { $set: put('items.$[line].') }, { arrayFilters: [{ 'line.refundId': refund.id }] });
       // The customer hears it from us, not from a bank SMS a week later (plan 2.30).
       setImmediate(() => require('../utils/notifyCustomer').refund(order, (Number(refund.amount) || 0) / 100, done === 'completed'));
 
       /*
        * A failed refund is money the customer is owed and is not getting, and
-       * no screen shows it yet. Logged loudly so it is at least findable until
-       * the admin dispute screen surfaces it.
+       * the log alone told nobody (27 Dec 2026): the admin gets a bell and a mail.
        */
       if (done === 'failed') {
         console.error(
           `REFUND FAILED on order ${order.orderNumber} - refund ${refund.id},` +
             ` RS ${(refund.amount || 0) / 100}. The customer has NOT been paid.`
         );
+        setImmediate(() => require('../utils/notify').notifyAdmins({ category: 'orders', title: `Refund FAILED at the bank · ${order.orderNumber} · ₹${(Number(refund.amount) || 0) / 100}`, body: 'Razorpay could not deliver this refund, so the customer has not been paid. Open the payment in Razorpay and send it again, or transfer it by hand.', url: `/admin/orders/${order._id}`, tag: `refund-bank-failed-${refund.id}` }).catch(() => {}));
       } else {
         console.log(`Refund ${refund.id} completed for order ${order.orderNumber}`);
       }

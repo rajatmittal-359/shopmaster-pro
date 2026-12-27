@@ -45,6 +45,10 @@ const slim = (o, sellerId) => {
     returnReason: f.returnReason || null,
     returnResolution: f.returnResolution || null,
     returnRequestedAt: f.returnRequestedAt || null,
+    // Whether a rider has been called, and whether the seller may call one yet:
+    // the panel must not say "nothing to do" while the button is theirs to press.
+    returnBookedAt: f.returnBookedAt || null,
+    returnNeedsApproval: Boolean(f.returnNeedsApproval && !f.returnApprovedAt),
     replacementStage: f.replacementStage || null,
     disputeStatus: f.disputeStatus || null,
     disputeReason: f.disputeReason || null,

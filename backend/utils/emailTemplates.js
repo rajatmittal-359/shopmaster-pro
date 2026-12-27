@@ -3,6 +3,14 @@
 
 const { orderUrl } = require('./appUrl');
 
+/*
+ * Names, shop names, product names and courier words are typed by people, and
+ * they went into the HTML as they were: a name written as a link became a link
+ * inside a genuine ShopMaster Pro mail (27 Dec 2026). In HTML they are escaped;
+ * the plain-text half and the subject are not HTML and stay as typed.
+ */
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
 /**
  * The shell every mail shares: one type size, one width, one voice.
  *
@@ -31,7 +39,7 @@ const facts = (rows) => `
           .map(
             ([label, value], i) => `
         <div style="font-size:14px;color:#6b7280;margin:${i ? '12px' : '0'} 0 2px 0">${label}</div>
-        <div style="font-size:17px;font-weight:600;color:#111827">${value}</div>`
+        <div style="font-size:17px;font-weight:600;color:#111827">${esc(value)}</div>`
           )
           .join('')}
       </div>`;
@@ -143,7 +151,7 @@ ${returns}
         Your order is confirmed
       </h2>
 
-      <p style="margin:0 0 16px 0">Hi ${customer.name},</p>
+      <p style="margin:0 0 16px 0">Hi ${esc(customer.name)},</p>
 
       <div style="background:#f3f4f6;border-radius:10px;padding:16px;margin:0 0 20px 0">
         <div style="font-size:14px;color:#6b7280;margin-bottom:2px">Order</div>
@@ -184,7 +192,7 @@ ${returns}
           Returns and refunds
         </p>
         <p style="margin:0 0 16px 0">
-          ${returns ? `${returns} ` : 'Once delivered, returns follow the seller&rsquo;s policy. '}Wrong, damaged or faulty is always covered. Any refund on a
+          ${returns ? `${esc(returns)} ` : 'Once delivered, returns follow the seller&rsquo;s policy. '}Wrong, damaged or faulty is always covered. Any refund on a
           prepaid order goes back to the way you paid.
         </p>
       </div>
@@ -224,7 +232,7 @@ ${link}
         Your order is ${status}
       </h2>
 
-      <p style="margin:0 0 16px 0">Hi ${customer.name},</p>
+      <p style="margin:0 0 16px 0">Hi ${esc(customer.name)},</p>
 
       ${facts([['Order', ref], ['Status', status]])}
 
@@ -250,7 +258,7 @@ ${link}
 exports.passwordResetEmail = (user, link) => ({
   subject: 'Reset your ShopMaster Pro password',
   html: `
-    <h3>Hi ${user.name || 'there'},</h3>
+    <h3>Hi ${esc(user.name || 'there')},</h3>
     <p>Someone asked to reset the password for this account.</p>
     <p>
       <a href="${link}"
@@ -286,16 +294,16 @@ exports.passwordResetEmail = (user, link) => ({
 
 // Seller emails
 exports.lowStockEmail = (products, seller) => {
-  const list = products.map(p => `<li>${p.name} - Stock: ${p.stock}</li>`).join('');
+  const list = products.map(p => `<li>${esc(p.name)} - Stock: ${p.stock}</li>`).join('');
   return {
     subject: '⚠️ Low Stock Alert',
-    html: `<h3>Hi ${seller.name},</h3><p>Low stock products:</p><ul>${list}</ul>`
+    html: `<h3>Hi ${esc(seller.name)},</h3><p>Low stock products:</p><ul>${list}</ul>`
   };
 };
 
 exports.newOrderEmail = (order, seller) => ({
   subject: 'New Order Received',
-  html: `<h3>Hi ${seller.name},</h3><p>You have a new order worth ₹${order.totalAmount}</p>`
+  html: `<h3>Hi ${esc(seller.name)},</h3><p>You have a new order worth ₹${order.totalAmount}</p>`
 });
 
 // backend/utils/emailTemplates.js
@@ -324,7 +332,7 @@ exports.shippingNotificationEmail = (order, customer, trackingInfo) => {
         Your order is on its way
       </h2>
 
-      <p style="margin:0 0 16px 0">Hi ${customer.name},</p>
+      <p style="margin:0 0 16px 0">Hi ${esc(customer.name)},</p>
 
       ${facts([
         ['Order', ref],
@@ -400,7 +408,7 @@ exports.commissionChangedEmail = (seller, { from, to }) => {
       <h2 style="margin:0 0 12px 0;font-size:22px;color:#111827">
         ${to === 0 ? 'You now sell commission-free' : 'Your commission has changed'}
       </h2>
-      <p style="margin:0 0 20px 0">Hi ${name},</p>
+      <p style="margin:0 0 20px 0">Hi ${esc(name)},</p>
 
       ${facts([
         ['Commission before', `${from}%`],

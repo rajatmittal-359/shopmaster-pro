@@ -59,6 +59,8 @@ export default function CheckoutView() {
   const [deliveryOption, setDeliveryOption] = useState(undefined);
   const [totals, setTotals] = useState(null);
   const [coupon, setCoupon] = useState(null);
+  // Goes up when the API says the price moved: ask for the total again.
+  const [repriced, setRepriced] = useState(0);
   const begunRef = useRef(false);
   const [code, setCode] = useState('');
   const [state, setState] = useState({ status: 'loading' });
@@ -131,10 +133,9 @@ export default function CheckoutView() {
     return () => {
       cancelled = true;
     };
-  }, [addressId, payment, deliveryOption]);
+  }, [addressId, payment, deliveryOption, repriced]);
 
-  const applyCoupon = async (e) => {
-    e.preventDefault();
+  const checkCoupon = async (code) => {
     try {
       const data = await authedFetch('/customer/coupons/preview', {
         method: 'POST',
@@ -149,12 +150,30 @@ export default function CheckoutView() {
     }
   };
 
+  const applyCoupon = (e) => {
+    e.preventDefault();
+    return checkCoupon(code);
+  };
+
+  /*
+   * The API refuses an order that would cost more than the page said, and
+   * places nothing. The message stays; the total under it becomes today's, so
+   * the next press is a yes to the right number.
+   */
+  const failed = (err) => {
+    setState({ status: 'error', message: err.message });
+    if (!err.totalChanged) return;
+    setRepriced((n) => n + 1);
+    if (coupon?.code) checkCoupon(coupon.code);
+  };
+
   const placeOrder = async () => {
     setState({ status: 'placing' });
     const body = {
       shippingAddressId: addressId,
       deliveryOption,
       couponCode: coupon?.code || undefined,
+      shownTotal: payable ?? undefined,
     };
 
     try {
@@ -218,7 +237,7 @@ export default function CheckoutView() {
 
       rzp.open();
     } catch (err) {
-      setState({ status: 'error', message: err.message });
+      failed(err);
     }
   };
 
@@ -420,8 +439,8 @@ export default function CheckoutView() {
         </p>
 
         <p className="mt-3 text-xs text-muted-foreground">
-          The coupon is checked again by the server when the order is placed, so
-          what you are charged is what it decides - not this page.
+          Prices and the coupon are checked again when you press. If the total has
+          gone up, nothing is ordered and you see the new one first.
         </p>
       </aside>
     </div>

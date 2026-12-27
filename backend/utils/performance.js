@@ -1,4 +1,5 @@
 const sellerRules = require('../config/sellerRules');
+const { daysLate, isOurDelay } = require('./lateDispatch');
 
 /**
  * A seller's account health, the way Amazon's Account Health and Meesho's
@@ -11,7 +12,7 @@ const sellerRules = require('../config/sellerRules');
  * WHAT COUNTS
  *   cancelRate     orders this seller cancelled ÷ their paid/COD orders (30 d)
  *   dispatchHours  median hours from order to shipped, paid orders (30 d)
- *   lateDispatch   share shipped after the rulebook's dispatch window
+ *   lateDispatch   share shipped after the rulebook's dispatch window, or past it and never sent
  *   ndr            share of their orders with a failed delivery attempt (30 d)
  *   rto            share that came back undelivered (status returned, no return request)
  *   rating         review average across their products, weighted by count
@@ -62,7 +63,11 @@ const computePerformance = ({ orders = [], sellerId, products = [], now = new Da
   // Late = after the order's own dispatch-by date when it has one (a made-to-order
   // line earns its longer window, utils/dispatch); the rulebook window otherwise.
   const isLate = ({ f, at }) => (f.dispatchBy ? new Date(f.shippedAt) > new Date(f.dispatchBy) : (new Date(f.shippedAt) - at) / HOUR > windowHours);
-  const lateDispatch = shipped.length ? Math.round((shipped.filter(isLate).length / shipped.length) * 1000) / 10 : null;
+  // Never sent is the latest of all: left out, a shop that ignored its orders
+  // had a perfect card (27 Dec 2026).
+  const neverSent = actionable.filter((o) => !isOurDelay(mine(o)) && (mine(o).lateNotices?.cancelledAt || daysLate(o, mine(o), now) !== null)).length;
+  const due = shipped.length + neverSent;
+  const lateDispatch = due ? Math.round(((shipped.filter(isLate).length + neverSent) / due) * 1000) / 10 : null;
 
   /*
    * NDR AND RTO ARE SHARES, NOT COUNTS (15 Oct 2026)

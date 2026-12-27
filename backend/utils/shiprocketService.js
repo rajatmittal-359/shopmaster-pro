@@ -2,6 +2,22 @@
 
     const SHIPROCKET_BASE_URL = 'https://apiv2.shiprocket.in/v1/external';
 
+    /*
+     * How long a price may keep a customer waiting (27 Dec 2026).
+     *
+     * axios waits for ever by default, and both calls below run inside checkout,
+     * with the transaction open. Shiprocket refusing was always safe - utils/shipping
+     * catches the error and charges the weight band, "never block a checkout
+     * because the courier API is down" - but Shiprocket SILENT is not an error
+     * until somebody says so. This says so.
+     *
+     * Eight seconds, the same as Borzo's quote beside it (utils/borzo), and not
+     * the 15-20 of the booking calls: a booking is one call by a seller who can
+     * wait, while one checkout asks for a price more than once, and all of it has
+     * to end well before the browser and the transaction give up at 60.
+     */
+    const QUOTE_TIMEOUT_MS = 8000;
+
     let cachedToken = null;
     let tokenExpiresAt = 0;
 
@@ -19,10 +35,11 @@
         throw new Error('Shiprocket API credentials not configured');
     }
 
-    const res = await axios.post(`${SHIPROCKET_BASE_URL}/auth/login`, {
-        email,
-        password,
-    });
+    const res = await axios.post(
+        `${SHIPROCKET_BASE_URL}/auth/login`,
+        { email, password },
+        { timeout: QUOTE_TIMEOUT_MS }
+    );
 
     const token = res.data.token;
     // 10 din valid, hum 9 din ka buffer le rahe
@@ -54,6 +71,7 @@
             cod: isCod ? 1 : 0,
             },
             headers: { Authorization: `Bearer ${token}` },
+            timeout: QUOTE_TIMEOUT_MS,
         }
         );
 

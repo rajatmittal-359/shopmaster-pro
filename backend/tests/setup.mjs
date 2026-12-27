@@ -46,6 +46,25 @@ import mongoose from 'mongoose';
 mongoose.set('bufferCommands', false);
 
 /*
+ * One test must not be answered by another test's server (27 Dec 2026).
+ * supertest opens `listen(0)` for every request. On macOS two processes can be
+ * given the same port that way, and under load 7 of 9,488 requests reached the
+ * wrong one: a red test with nothing wrong, "200 instead of 400". Bound to
+ * 127.0.0.1 exactly, the system refuses the double: 0 of 10,457. It has to be
+ * ready before listen() returns, which is why it goes through the handle.
+ */
+if (process.platform === 'darwin') {
+  const { Server } = require('net');
+  const { TCP, constants } = process.binding('tcp_wrap');
+  const listen = Server.prototype.listen;
+  Server.prototype.listen = function (port, ...rest) {
+    if (port !== 0 || typeof rest[0] === 'string') return listen.call(this, port, ...rest);
+    const handle = new TCP(constants.SERVER);
+    return handle.bind('127.0.0.1', 0) ? listen.call(this, port, ...rest) : listen.call(this, handle, ...rest);
+  };
+}
+
+/*
  * The seller-charge ledger and the 30-day cancellation count sit on the cancel
  * and payout paths. Tests written before they existed mock Order and Payout
  * but not these, and an unmocked query to the never-connected database hangs
@@ -78,3 +97,34 @@ mongoose.set('bufferCommands', false);
 // wait on a database that never connects.
 const hidden = require('../utils/hiddenSellers');
 hidden.defaults.find = async () => [];
+
+/*
+ * Holding an order while its money moves is one write to the database, and most
+ * tests hand these functions a plain object. Won by default; refundOnce.test.mjs
+ * puts the real one back.
+ */
+{
+  const orderClaim = require('../utils/orderClaim');
+  orderClaim.claim = async () => true;
+  orderClaim.release = async () => {};
+  orderClaim.fresh = async (order) => order;
+  orderClaim.paidMeanwhile = async () => false;
+}
+
+/*
+ * Refund requests are written down before Razorpay is asked (utils/refund).
+ * Here they are written in memory, and forgotten between tests.
+ */
+{
+  const { beforeEach } = await import('vitest');
+  const refunds = require('../utils/refund');
+  let rows = [];
+  beforeEach(() => { rows = []; });
+  const open = (r) => ['asking', 'raised'].includes(r.state);
+  refunds.ledger = {
+    open: async (orderId) => rows.filter((r) => String(r.orderId) === String(orderId) && open(r)).map((r) => ({ ...r })),
+    add: async (row) => { rows.push({ ...row }); },
+    set: async (key, change) => { Object.assign(rows.find((r) => r.key === key) || {}, change); },
+    stale: async () => rows.filter(open).map((r) => ({ ...r })),
+  };
+}

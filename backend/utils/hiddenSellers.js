@@ -45,8 +45,16 @@ const withoutHiddenSellers = async (filter, deps) => {
   return filter;
 };
 
+/**
+ * Suspend, activate and the break switch all come through here, so this is
+ * also where the web server is told to drop its copies (27 Dec 2026): without
+ * it a suspended shop's product pages stayed open on the site although this
+ * API already answered 404. Call it AFTER the save - a page rebuilt before the
+ * save is stored as it was.
+ */
 const forget = () => {
   cache = { at: 0, ids: [] };
+  require('./webRevalidate').webRevalidate('catalogue');
 };
 
 module.exports = {
@@ -54,5 +62,5 @@ module.exports = {
   withoutHiddenSellers,
   forget,
   /** The real lookup; tests/setup.mjs swaps it for one that answers without a database. */
-  defaults: { find: () => Seller.find({ $or: [{ status: 'suspended' }, require('./vacation').activeFilter()] }).select('userId').lean() },
+  defaults: { find: () => Seller.find({ $or: [{ status: 'suspended' }, { kycStatus: 'rejected' }, require('./vacation').activeFilter()] }).select('userId').lean() },
 };

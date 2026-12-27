@@ -6,6 +6,11 @@
  * WEB_REVALIDATE_TOKEN (same value as REVALIDATE_TOKEN on the web) and
  * WEB_INTERNAL_URL (http://web:3000 in compose); without them it does nothing
  * and the web's 30-second cache floor covers it.
+ *
+ * Tags: `settings`, and since 27 Dec 2026 `catalogue` - the product page, the
+ * shop page and the listings. One tag for all of them on purpose: closing one
+ * shop touches every list its products sat in, and at our size reading the
+ * catalogue again costs less than working out which copies to drop.
  */
 const webRevalidate = (tag = 'settings') => {
   const token = (process.env.WEB_REVALIDATE_TOKEN || '').trim();

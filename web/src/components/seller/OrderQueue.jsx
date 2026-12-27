@@ -88,7 +88,7 @@ export default function OrderQueue() {
   const [state, setState] = useState({ status: 'loading' });
   const [busy, setBusy] = useState(null);
   const [q, setQ] = useState('');
-  // { kind: 'ship' | 'refuse' | 'cancel', order }
+  // { kind: 'ship' | 'cancel', order }
   const [asking, setAsking] = useState(null);
   /*
    * The dialog keeps showing what it was opened for while it animates shut
@@ -376,12 +376,8 @@ export default function OrderQueue() {
                               ? 'Got it back - send the replacement'
                               : 'Got it back - refund')}
                           </Button>
-                          <Button
-                            onClick={() => ask({ kind: 'refuse', order })}
-                            disabled={working}
-                            variant="outline"
-                            size="sm"
-                          >
+                          {/* A refusal needs photos of what came back, and those are taken on the order page. */}
+                          <Button variant="outline" size="sm" nativeButton={false} render={<Link href={`/seller/orders/${order._id}`} />}>
                             {t('Refuse it')}
                           </Button>
                         </>
@@ -457,7 +453,7 @@ export default function OrderQueue() {
       )}
 
       {/*
-        Three actions, one dialog. Booking a courier is the only one that is not
+        Two actions, one dialog. Booking a courier is the only one that is not
         destructive but IS irreversible in the way that matters - it spends real
         money out of the Shiprocket wallet - so it is confirmed without being
         painted red.
@@ -469,42 +465,29 @@ export default function OrderQueue() {
         title={
           t(dialogFor?.kind === 'ship'
             ? 'Book the courier'
-            : dialogFor?.kind === 'refuse'
-              ? 'Refuse this return'
-              : 'Cancel your items')
+            : 'Cancel your items')
         }
         description={
           t(dialogFor?.kind === 'ship'
             ? 'A pickup is booked and the cost comes out of the Shiprocket wallet. Have the parcel packed before you press this.'
-            : dialogFor?.kind === 'refuse'
-              ? 'The customer is told, and they can dispute it - the platform then decides and its decision is final.'
-              : 'The customer is refunded for your items and told why. Their other sellers are unaffected.')
+            : 'The customer is refunded for your items and told why. Their other sellers are unaffected.')
         }
         reasons={
           dialogFor?.kind === 'ship'
             ? []
-            : dialogFor?.kind === 'refuse'
-              ? [
-                  'It never came back',
-                  'It came back used or damaged',
-                  'A different item was sent back',
-                  'It was asked for after the return window closed',
-                ]
-              : [
-                  'It is out of stock',
-                  'It was damaged in storage',
-                  'The price or the listing was wrong',
-                  'I cannot deliver to that address',
-                ]
+            : [
+                'It is out of stock',
+                'It was damaged in storage',
+                'The price or the listing was wrong',
+                'I cannot deliver to that address',
+              ]
         }
         requireReason={dialogFor?.kind !== 'ship'}
         destructive={dialogFor?.kind === 'cancel'}
         confirmLabel={
           t(dialogFor?.kind === 'ship'
             ? 'Book it'
-            : dialogFor?.kind === 'refuse'
-              ? 'Refuse the return'
-              : 'Cancel my items')
+            : 'Cancel my items')
         }
         busy={busy === asking?.order?._id}
         note={dialogFor?.kind === 'ship' ? undefined : t('The customer reads this - pick or write it in English or Hindi, as they would understand.')}
@@ -512,7 +495,6 @@ export default function OrderQueue() {
           const { kind, order } = asking;
           setAsking(null);
           if (kind === 'ship') act(order._id, '/ship');
-          else if (kind === 'refuse') act(order._id, '/return', { action: 'reject', reason });
           else act(order._id, '/cancel', { reason });
         }}
       />

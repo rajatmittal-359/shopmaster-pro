@@ -144,9 +144,11 @@ const orderItemSchema = new mongoose.Schema({
    *   The code that writes these was correct all along. The schema was missing.
    */
   refundId: { type: String, default: null },
+  // 'owed' = no gateway can send it (cash on delivery): a person transfers it by
+  // hand, and it stands on the admin's list until they record the reference.
   refundStatus: {
     type: String,
-    enum: ['queued', 'processing', 'completed', 'failed'],
+    enum: ['queued', 'processing', 'completed', 'failed', 'owed'],
     default: null,
   },
   refundAmount: { type: Number, default: null },
@@ -198,6 +200,16 @@ const fulfilmentSchema = new mongoose.Schema(
     pickupIssueAt: { type: Date, default: null },
     /** When this seller's parcel must be with the courier (utils/dispatch): placed + longest processing time of their lines, working days. */
     dispatchBy: { type: Date, default: null },
+    /** What the late-order job has already said or done about this parcel, so each happens once (jobs/lateOrders). */
+    lateNotices: {
+      unreadAt: { type: Date, default: null },
+      remindedAt: { type: Date, default: null },
+      lateAt: { type: Date, default: null },
+      warnedAt: { type: Date, default: null },
+      /** The end of the last day the shop was told, written once the warning reached it. No date = not warned. */
+      cancelOn: { type: Date, default: null },
+      cancelledAt: { type: Date, default: null },
+    },
 
     /**
      * Why the last attempt to book a courier failed.
@@ -216,6 +228,12 @@ const fulfilmentSchema = new mongoose.Schema(
     bookingFailedKind: { type: String, default: null },
     bookingFailedAt: { type: Date, default: null },
     bookingAttempts: { type: Number, default: 0 },
+    /** Set while a courier is being booked, so two presses cannot book two riders (utils/bookParcel). */
+    bookingStartedAt: { type: Date, default: null },
+    /** Who booked the courier. An admin does it for a shop from their own login, and says why. */
+    bookedBy: { type: String, enum: ['seller', 'admin', null], default: null },
+    bookedById: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    bookedReason: { type: String, default: null },
 
     /**
      * When THIS seller's parcel reached the customer.
@@ -255,6 +273,12 @@ const fulfilmentSchema = new mongoose.Schema(
       enum: ['courier', 'customer', 'seller', 'auto', 'admin'],
       default: null,
     },
+    /**
+     * The shop carried a cash-on-delivery parcel itself, so it already holds the
+     * customer's money. A payout must not send it again (utils/payout); only our
+     * commission is still owed, the other way (utils/sellerCharges).
+     */
+    cashWithSeller: { type: Boolean, default: false },
 
     /**
      * A return in progress for this seller's parcel.
@@ -687,6 +711,8 @@ const orderSchema = new mongoose.Schema(
       enum: ['queued', 'processing', 'completed', 'failed'],
       default: null
     },
+    /** Set while a refund is being raised, so two presses cannot raise two (utils/orderClaim). */
+    moneyStartedAt: { type: Date, default: null },
     refundQueuedAt: { type: Date, default: null },
     refundLastError: { type: String, default: null },
 
@@ -711,7 +737,10 @@ const orderSchema = new mongoose.Schema(
      */
     cancelledBy: {
       type: String,
-      enum: ['customer', 'seller', 'admin'],
+      // 'platform' = nobody pressed a button: the courier brought it back, or the
+      // promised dispatch date passed long ago. Missing here until 27 Dec 2026,
+      // so every return-to-origin failed to save on the live model.
+      enum: ['customer', 'seller', 'admin', 'platform'],
       default: null
     },
     cancelledAt: {

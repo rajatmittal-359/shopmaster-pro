@@ -68,7 +68,7 @@ const returnDecided = (order, approved, note) =>
   tell(order.customerId?._id || order.customerId, {
     category: 'returns',
     title: approved ? `Return approved · ${order.orderNumber}` : `Return not approved · ${order.orderNumber}`,
-    body: approved ? 'The pickup is being booked. Keep the tag on and the item packed.' : String(note || 'See the order for the reason.').slice(0, 300),
+    body: approved ? 'The shop books the pickup next. Keep the tag on and the item packed.' : String(note || 'See the order for the reason.').slice(0, 300),
     url: orderUrl(order),
     tag: `return-decided-${order._id}`,
   });

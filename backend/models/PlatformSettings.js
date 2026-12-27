@@ -93,6 +93,7 @@ const settingsSchema = new mongoose.Schema(
       cancelPenalty: { type: Number, default: 50, min: 0 },
       cancelRateReviewPct: { type: Number, default: 5, min: 0, max: 100 },
       dispatchDays: { type: Number, default: 2, min: 1 },
+      cancelLateAfterDays: { type: Number, default: 0, min: 0, max: 60 },
       returnWindowDays: { type: Number, default: 7, min: 0 },
       payoutAfterDeliveryDays: { type: Number, default: 7, min: 0 },
       disputeResponseHours: { type: Number, default: 72, min: 1 },

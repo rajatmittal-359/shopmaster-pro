@@ -107,7 +107,7 @@ exports.settlePayout = async (req, res) => {
 
     // The seller's bell and phone: money reached the bank (plan 2.30).
     const p = result.payout;
-    if (p?.sellerId) setImmediate(() => require('../utils/notify').notify({ userId: p.sellerId, role: 'seller', category: 'payouts', title: `Payout paid · ₹${Math.round(Number(p.amount || 0)).toLocaleString('en-IN')}`, body: `${p.reference || ''}${p.bankReference ? ` · bank ref ${p.bankReference}` : ''}`.trim(), url: '/seller/payments', tag: `payout-${p._id}` }).catch(() => {}));
+    if (p?.sellerId) setImmediate(() => require('../utils/notify').notify({ userId: p.sellerId, role: 'seller', category: 'payouts', title: `Payout paid · ₹${Math.round(Number(p.netPayable || 0)).toLocaleString('en-IN')}`, body: `${p.reference || ''}${p.bankReference ? ` · bank ref ${p.bankReference}` : ''}`.trim(), url: '/seller/payments', tag: `payout-${p._id}` }).catch(() => {}));
 
     res.json({ success: true, payout: result.payout });
   } catch (error) {
@@ -359,7 +359,13 @@ exports.updateMyPayoutDetails = async (req, res) => {
         ifscLookupFailed: looked.ok ? '' : looked.reason || 'lookup failed',
       },
     };
-    if (gstNumber !== undefined) update.gstNumber = String(gstNumber).trim().toUpperCase();
+    /*
+     * EMPTY MEANS "I DID NOT TYPE IT", NOT "REMOVE IT" (27 Dec 2026). The box
+     * is optional and opens blank, so a seller changing only the bank account
+     * sent '' here and the saved GSTIN was wiped without a word.
+     */
+    const gst = String(gstNumber ?? '').trim().toUpperCase();
+    if (gst) update.gstNumber = gst;
 
     const profile = await Seller.findOneAndUpdate({ userId: req.user._id }, update, {
       new: true,

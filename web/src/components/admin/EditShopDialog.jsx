@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { authedFetch } from '@/lib/client';
+import { useReauth } from '@/components/common/Reauth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -23,6 +24,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 const LINKS = [['instagram', 'Instagram'], ['googleBusiness', 'Google Business Profile'], ['facebook', 'Facebook'], ['youtube', 'YouTube'], ['justdial', 'Justdial'], ['website', 'Website']];
 
 export default function EditShopDialog({ seller, open, onOpenChange, onSaved }) {
+  // The 0% commission switch asks for the password; the API decides when.
+  const reauth = useReauth();
   const [form, setForm] = useState(null);
   const [edits, setEdits] = useState([]);
   const [state, setState] = useState({ status: 'idle' });
@@ -55,14 +58,14 @@ export default function EditShopDialog({ seller, open, onOpenChange, onSaved }) 
     try {
       const pa = form.pickupAddress;
       const hasPickup = ['contactName', 'address1', 'city', 'state', 'pincode', 'phone'].some((k) => String(pa[k] || '').trim());
-      const r = await authedFetch(`/admin/sellers/${seller._id}/shop`, {
+      const r = await reauth.run(() => authedFetch(`/admin/sellers/${seller._id}/shop`, {
         method: 'PATCH',
         body: { about: form.about, links: form.links, showLocation: form.showLocation, offersFreeShipping: form.offersFreeShipping, ...(form.isPlatformOwned ? {} : { homeTreatment: Boolean(form.homeTreatment) }), shiprocketNickname: form.shiprocketNickname, ...(hasPickup ? { pickupAddress: pa } : {}), note: form.note },
-      });
+      }));
       setState({ status: 'saved', message: r.message });
       onSaved?.();
     } catch (err) {
-      setState({ status: 'error', message: err.message });
+      setState({ status: 'error', message: err.code === 'reauth_cancelled' ? 'Not saved yet. It needs your password first.' : err.message });
     }
   };
 

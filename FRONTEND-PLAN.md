@@ -3667,3 +3667,28 @@ the test worked out for itself. 8 tests.
 Both buttons stayed. Print is the one that works on any device and is what the
 page was built for; Download is the one people ask for.
 
+### 4.77 An order nobody sends, and money that is asked for twice (27 Dec 2026)
+
+**Late orders.** A shop could leave an order unsent and nothing on the site said
+so to anybody. Now the shop is reminded before the dispatch date, the customer
+and the shop are told on the late day, the shop is warned again, and an order
+still unsent after `cancelLateAfterDays` is called off by itself with a full
+refund. That number ships as 0 = never; the admin sets it to 7 after reading
+the first dry run. It costs the shop nothing. Meesho
+closes such an order a day after its dispatch date; a week is gentler because
+our shops are few and small. When the platform's own courier wallet is the
+reason, nobody is given a cancel date and both sides are told it is our delay.
+Code: `utils/lateDispatch.js`, `jobs/lateOrders.js`; `?dry=1` counts and sends
+nothing.
+
+**Refunds.** Each request to Razorpay is written down before it is sent, with
+its own key, so a repeat is the same refund and not a second one (Razorpay's
+own idempotency rule). A refund that cannot go yet is queued, and the admin's
+bell says it goes by itself: one sent by hand as well would pay twice. A part
+refund follows the price the customer paid after the coupon.
+
+**One hand at a time.** Cancel, courier booking, cash taken by hand and the
+refund job each hold the order while they change it (`utils/orderClaim.js`).
+
+**Proof and its limit.** 2,035 tests, none of them on a real database. Before
+the automatic cancel is switched on, its dry run is read once.

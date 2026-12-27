@@ -959,7 +959,9 @@ const importFromUrl = async (req, res) => {
     const { url, categoryId } = req.body || {};
     if (!url) return res.status(400).json({ message: 'Paste the link to your listing.' });
 
-    const category = categoryId ? await Category.findById(categoryId).populate('parent', 'name').lean() : null;
+    // `parentCategory` is the field; `parent` is not on the schema, and Mongoose
+    // throws on it - so every import with a category already picked failed.
+    const category = categoryId ? await Category.findById(categoryId).populate('parentCategory', 'name').lean() : null;
     const { importListing } = require('../utils/ai/importListing');
     const out = await importListing({ url: String(url).trim(), userId: req.user._id, category });
     if (!out.ok) return res.status(422).json({ message: out.reason });

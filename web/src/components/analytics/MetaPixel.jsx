@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import Script from 'next/script';
 import { usePathname } from 'next/navigation';
 import { PIXEL_ID } from '@/lib/analytics';
+import { SIGN_IN_PAGES } from '@/lib/analyticsAddress';
 import { useConsent, useOnRealHost } from '@/lib/consent';
 
 /**
@@ -22,6 +23,11 @@ import { useConsent, useOnRealHost } from '@/lib/consent';
  *   never runs before the visitor has said yes, and `fbq('consent','revoke')`
  *   stops it the moment they change their mind in the footer. PageView goes
  *   per route, like GA4's page_view, for the same App Router reason.
+ *
+ * NOT ON THE SIGN-IN PAGES (27 Dec 2026)
+ *   The pixel reads the address by itself and sends it whole, and there is no
+ *   setting to change what it reads. A reset link is a password for an hour, so
+ *   on those pages it is not loaded, and paused if it already was.
  *
  * Silent without NEXT_PUBLIC_META_PIXEL_ID, on localhost, and for every
  * visitor who has not chosen "Accept all".
@@ -44,12 +50,12 @@ export default function MetaPixel() {
   const pathname = usePathname();
   const realHost = useOnRealHost();
   const consent = useConsent();
-  const allowed = Boolean(PIXEL_ID) && realHost && consent === 'all';
+  const allowed = Boolean(PIXEL_ID) && realHost && consent === 'all' && !SIGN_IN_PAGES.test(pathname || '');
 
   useEffect(() => {
     if (!PIXEL_ID || !realHost) return;
     if (!allowed) {
-      // Was loaded earlier in this session and the visitor changed their mind.
+      // Was loaded earlier in this session: the visitor changed their mind, or is signing in.
       if (window.fbq) window.fbq('consent', 'revoke');
       return;
     }

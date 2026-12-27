@@ -58,7 +58,8 @@ const runLowStockAlerts = async () => {
        * that hides the three that worked.
        */
       failed += 1;
-      console.error('Low stock email failed for', user.email, '-', err.message);
+      // By id: a log travels further than the mail would have.
+      console.error('Low stock email failed for seller', String(user._id), '-', err.message);
     }
   }
 

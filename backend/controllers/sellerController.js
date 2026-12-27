@@ -5,6 +5,8 @@ const Product = require('../models/Product');
 const { cleanHsn, cleanGstRate, taxFactsError, assignInvoiceNumbers } = require('../utils/invoice');
 // Bing hears about a changed listing within seconds (utils/indexNow); fire-and-forget.
 const indexNow = require('../utils/indexNow');
+/** The site drops its stored copy of the catalogue at once - after the save, never before (utils/webRevalidate). */
+const refreshSite = () => require('../utils/webRevalidate').webRevalidate('catalogue');
 
 /** Whether this shop holds a GSTIN - then every product must carry HSN + rate (utils/invoice). */
 const isGstRegistered = async (userId) => {
@@ -25,6 +27,7 @@ const cloudinary = require('../utils/cloudinary');
 const { deleteImage } = cloudinary;
 const { sellerPayoutStateFor, RETURN_WINDOW_DAYS } = require('../utils/payout');
 const truth = require('../utils/deliveryTruth');
+const { settleCod } = require('../utils/orderMoney');
 
 /**
  * A seller's catalogue: everything they have not deleted, whether it is
@@ -455,6 +458,18 @@ exports.updateProduct = async (req, res) => {
      */
     const wants = req.body?.status === 'draft' ? 'draft' : req.body?.status === 'active' ? 'active' : null;
     const staysDraft = (wants || product.status) === 'draft';
+    const goingLive = product.status === 'draft' && !staysDraft;
+
+    /*
+     * "Show in shop" is not "List it" (27 Dec 2026). It sends only
+     * `isActive: true`, so on a draft it put the listing on sale while every
+     * rule below still stood aside for a draft - no description, a price above
+     * the MRP, and a shopper could buy it. Only `status: 'active'` takes a
+     * draft live, because that is the road with the checks on it.
+     */
+    if (staysDraft && !wants && isActive) {
+      return res.status(400).json({ message: 'This listing is still a draft. Open it, finish it and press "List it" - then it shows in the shop.' });
+    }
 
     // Tax facts as they will stand after this edit - the untouched half read from the product.
     if (!staysDraft) {
@@ -462,8 +477,10 @@ exports.updateProduct = async (req, res) => {
       if (taxError) return res.status(400).json({ message: taxError });
     }
 
-    if (category) {
-      const categoryError = await validateLeafCategory(category);
+    // A draft was saved without these two checks, so listing it runs them on
+    // what it already holds, whether or not the body repeats it.
+    if (category || goingLive) {
+      const categoryError = await validateLeafCategory(category || product.category);
       if (categoryError) {
         return res.status(400).json({ message: categoryError });
       }
@@ -479,10 +496,11 @@ exports.updateProduct = async (req, res) => {
     if (category) product.category = category;
     if (price !== undefined) product.price = price;
     if (stock !== undefined) product.stock = stock;
-    if (returnMode !== undefined) {
-      const modeError = await returnModeError(returnMode, category || product.category);
+    if (returnMode !== undefined || goingLive) {
+      const mode = returnMode === undefined ? product.returnMode : returnMode;
+      const modeError = await returnModeError(mode, category || product.category);
       if (modeError) return res.status(400).json({ message: modeError });
-      product.returnMode = returnMode || null;
+      product.returnMode = mode || null;
     }
     if (req.body?.faqs !== undefined) product.faqs = sanitiseFaqs(req.body.faqs);
     if (wants) {
@@ -586,6 +604,7 @@ exports.updateProduct = async (req, res) => {
     await require('../utils/listingTemplate').applyAttributes(product, attributes);
     await product.save();
     indexNow.ping(indexNow.productPaths(product));
+    refreshSite();
 
     // No-ops are ignored by logStockAdjustment, so editing other fields does
     // not produce a spurious inventory entry.
@@ -629,6 +648,7 @@ exports.deleteProduct = async (req, res) => {
     indexNow.ping(indexNow.productPaths(product));
     product.isActive = false;
     await product.save();
+    refreshSite();
 
     res.json({ message: 'Product soft deleted successfully' });
   } catch (error) {
@@ -698,6 +718,7 @@ exports.updateStock = async (req, res) => {
     const stockBefore = product.stock;
     product.stock = parsed.value;
     await product.save();
+    refreshSite();
 
     await logStockAdjustment({
       productId: product._id,
@@ -852,9 +873,9 @@ exports.getMyOrders = async (req, res) => {
          * always undefined. Prefer this seller's own AWB - in a split order the
          * two sellers ship separately and have different ones.
          */
-        shippingAwb: (fulfilment && fulfilment.awb) || order.shippingAwb || null,
+        shippingAwb: truth.courierOf(order, fulfilment).shippingAwb,
         shippingCourierName:
-          (fulfilment && fulfilment.courierName) || order.shippingCourierName || null,
+          fulfilment?.courierName || ((order.fulfilments || []).length > 1 ? null : order.shippingCourierName) || null,
 
         trackingInfo: order.trackingInfo,
         createdAt: order.createdAt,
@@ -1010,6 +1031,21 @@ exports.getOrderDetails = async (req, res) => {
 
 
 /**
+ * Read, then changed, then saved: a cancel that landed in between was undone by
+ * the save, and a refunded order went out as "shipped" (27 Dec 2026). So the
+ * change is made holding the order (utils/orderClaim), and let go when it is
+ * saved - not when the answer is sent: a phone that loses its signal must not
+ * decide that. Answers 409 itself when it is refused.
+ * @returns {Promise<boolean>} true when the change was saved
+ */
+const changeHeld = async (order, res, change) => {
+  const { withClaim } = require('../utils/orderClaim');
+  const done = await withClaim(order, async () => { await change(); return { ok: true }; });
+  if (!done.ok) res.status(done.status).json({ success: false, message: done.message });
+  return done.ok;
+};
+
+/**
  * Move THIS seller's part of the order forward.
  *
  * A seller owns exactly one fulfilment in an order and may only ever move that
@@ -1056,9 +1092,12 @@ exports.updateOrderStatus = async (req, res) => {
     }
 
     // Forward-only, one step at a time.
+    // Except by hand: the page offers "I delivered this myself" on a parcel no
+    // courier has, and it was refused here every time, because such a parcel
+    // was never "shipped" first. Whether they may is asked just below.
     const allowedNext = {
-      pending: ['processing'],
-      processing: ['shipped'],
+      pending: ['processing', 'delivered'],
+      processing: ['shipped', 'delivered'],
       shipped: ['delivered'],
       delivered: [],
       cancelled: [],
@@ -1100,33 +1139,36 @@ exports.updateOrderStatus = async (req, res) => {
       }
     }
 
-    fulfilment.status = status;
-    if (status === 'shipped') fulfilment.shippedAt = new Date();
-    if (status === 'delivered') {
-      fulfilment.deliveredAt = new Date();
-      fulfilment.deliveryConfirmedBy = 'seller';
+    if (status === 'shipped') {
+      const refunds = require('../utils/refund');
+      if (await refunds.unsettled(order._id, order.items, req.user._id)) return res.status(409).json({ success: false, message: refunds.UNSETTLED });
     }
+    const saved = await changeHeld(order, res, async () => {
+      fulfilment.status = status;
+      if (status === 'shipped') fulfilment.shippedAt = new Date();
+      if (status === 'delivered') {
+        fulfilment.deliveredAt = new Date();
+        fulfilment.shippedAt = fulfilment.shippedAt || fulfilment.deliveredAt;
+        fulfilment.deliveryConfirmedBy = 'seller';
+      }
 
-    // COD money is only fully collected once every parcel in the basket has
-    // been handed over, so the order is marked paid when the LAST seller
-    // delivers - never by one seller acting alone. order.status is derived in
-    // the model's pre-validate hook, so it is already correct here.
-    const everyPartDelivered = order.fulfilments
-      .filter((f) => f.status !== 'cancelled')
-      .every((f) => ['delivered', 'returned'].includes(f.status));
+      // Only whoever actually took the cash may say it was taken. By hand that is
+      // this seller; with a courier it is the courier's scan, not a button here.
+      // The order is paid when the LAST parcel is handed over (utils/orderMoney).
+      const tookCash = status === 'delivered' && truth.codMayBeMarkedPaid(order, fulfilment, 'seller');
+      if (tookCash) {
+        const shop = await Seller.findOne({ userId: req.user._id }).select('isPlatformOwned').lean();
+        fulfilment.cashWithSeller = !shop?.isPlatformOwned;
+        settleCod(order);
+      }
 
-    if (
-      order.paymentStatus === 'pending' &&
-      everyPartDelivered &&
-      // Only whoever actually took the cash may say it was taken. By hand that
-      // is this seller; with a courier it is the courier's scan, which arrives
-      // through the webhook - not a button here.
-      truth.codMayBeMarkedPaid(order, fulfilment, 'seller')
-    ) {
-      order.paymentStatus = 'paid';
-    }
+      await order.save();
+      if (tookCash && fulfilment.cashWithSeller) {
+        await require('../utils/sellerCharges').chargeForHandCod(order, req.user._id);
+      }
+    });
+    if (!saved) return undefined;
 
-    await order.save();
     res.json({
       message: 'Order status updated successfully',
       fulfilmentStatus: fulfilment.status,
@@ -1260,28 +1302,37 @@ exports.updateTracking = async (req, res) => {
         .json({ message: 'You do not have permission to update this order' });
     }
 
-    order.trackingInfo = {
-      courierName,
-      trackingNumber,
-      shippedDate: new Date(),
-    };
-
-    // Record the courier against THIS seller's parcel. In a split order the two
-    // sellers ship separately, with different couriers and different AWBs.
+    const refunds = require('../utils/refund');
+    if (await refunds.unsettled(order._id, order.items, req.user._id)) return res.status(409).json({ success: false, message: refunds.UNSETTLED });
     const fulfilment = order.fulfilmentFor(req.user._id);
-    if (fulfilment) {
-      fulfilment.courierName = courierName;
-      fulfilment.awb = trackingNumber;
-
-      // Handing a parcel to a courier means this seller has shipped - but only
-      // their own part. The order's status follows from all the fulfilments.
-      if (['pending', 'processing'].includes(fulfilment.status)) {
-        fulfilment.status = 'shipped';
-        fulfilment.shippedAt = new Date();
-      }
+    if (['cancelled', 'returned'].includes(fulfilment?.status)) {
+      return res.status(400).json({ success: false, message: `Your part of this order is already ${fulfilment.status} and cannot be sent` });
     }
 
-    await order.save();
+    const saved = await changeHeld(order, res, async () => {
+      order.trackingInfo = {
+        courierName,
+        trackingNumber,
+        shippedDate: new Date(),
+      };
+
+      // Record the courier against THIS seller's parcel. In a split order the two
+      // sellers ship separately, with different couriers and different AWBs.
+      if (fulfilment) {
+        fulfilment.courierName = courierName;
+        fulfilment.awb = trackingNumber;
+
+        // Handing a parcel to a courier means this seller has shipped - but only
+        // their own part. The order's status follows from all the fulfilments.
+        if (['pending', 'processing'].includes(fulfilment.status)) {
+          fulfilment.status = 'shipped';
+          fulfilment.shippedAt = new Date();
+        }
+      }
+
+      await order.save();
+    });
+    if (!saved) return undefined;
 
 const User = require('../models/User');
 const { shippingNotificationEmail } = require('../utils/emailTemplates');
@@ -1311,10 +1362,6 @@ return res.json({
 
 const shipment = require('../utils/shipmentBooking');
 const { cancelOrderFor } = require('../utils/cancelOrder');
-const { shippingNotificationEmail } = require('../utils/emailTemplates');
-const sendSafeEmail = require('../utils/sendSafeEmail');
-const User = require('../models/User');
-const Address = require('../models/Address');
 
 /**
  * Books a courier for an order that is packed and ready.
@@ -1325,194 +1372,18 @@ const Address = require('../models/Address');
  *
  * Whatever the customer paid for is what gets booked - same-day goes by
  * hyperlocal rider, standard by courier.
+ *
+ * The work is in utils/bookParcel, which the admin's button uses too.
  */
 exports.shipOrder = async (req, res) => {
   try {
-    const { orderId } = req.params;
-
-    if (!mongoose.isValidObjectId(orderId)) {
-      return res.status(400).json({ success: false, message: 'Invalid order id' });
-    }
-
-    // Scoped to this seller's own lines, so one seller cannot ship another's order.
-    const order = await Order.findOne({
-      _id: orderId,
-      'items.sellerId': req.user._id,
-    })
-      .populate('items.productId', 'weight sku')
-      // The courier needs a PERSON to hand the parcel to, and an address to
-      // reach them on. Without this the booking fell back to the address
-      // nickname ("Home", "Relative (test delivery)") and to the shop's own
-      // no-reply email.
-      .populate('customerId', 'name email');
-
-    if (!order) {
-      return res.status(404).json({ success: false, message: 'Order not found' });
-    }
-
-    // A prepaid order that has not been paid for must not be shipped.
-    if (order.paymentMethod !== 'cod' && order.paymentStatus !== 'paid') {
-      return res.status(400).json({
-        success: false,
-        message: 'This order has not been paid for yet',
-      });
-    }
-
-    const address = await Address.findById(order.shippingAddressId);
-    if (!address) {
-      return res.status(400).json({ success: false, message: 'Delivery address is missing' });
-    }
-
-    /*
-     * Do we know where to COLLECT from?
-     *
-     * Booking reads the pickup address out of the environment, which is the
-     * platform shop's. For any other seller that would send a courier to the
-     * wrong door for a parcel sitting in their shop - the fee is charged, the
-     * rider finds nothing, and nothing errors because the booking itself
-     * succeeded. Refusing costs a message to somebody who can fix it in a
-     * minute; guessing costs a wasted pickup and a waiting customer.
-     */
-    const sellerProfile = await Seller.findOne({ userId: req.user._id });
-    const pickup = truth.pickupAddressFor(sellerProfile);
-    if (!pickup.ok) {
-      return res.status(400).json({ success: false, message: pickup.reason });
-    }
-    // A third-party seller ships from THEIR verified Shiprocket pickup address, named by
-    // its nickname; the platform shop from the env default (utils/shiprocketBooking).
-    const pickupLocation = sellerProfile?.isPlatformOwned ? undefined : sellerProfile?.pickupAddress?.shiprocketNickname;
-    if (!sellerProfile?.isPlatformOwned && !pickupLocation && order.deliveryOption !== 'same_day') {
-      setImmediate(() => require('../utils/notify').notifyAdmins({ category: 'account', title: `Pickup address not registered in Shiprocket · ${sellerProfile?.businessName || 'a shop'}`, body: 'Shiprocket → Settings → Company Setup → Pick Up Address → Add (their address + phone; they answer the OTP call) → then Admin → Sellers → this shop → Shiprocket pickup nickname.', url: `/admin/sellers/${sellerProfile?._id}`, tag: `pickup-nick-${sellerProfile?._id}` }).catch(() => {}));
-      return res.status(400).json({ success: false, message: 'Your pickup address is not registered with the courier yet. The admin has been told and will finish it - usually the same day.' });
-    }
-
-    // Same-day does not use Shiprocket's saved nickname - Borzo is told the
-    // address itself, so it needs this seller's own (2.84). Built by the one
-    // helper the checkout quote also used, so the rider is sent where the
-    // customer was quoted from.
-    const result = await shipment.bookForOrder(order, address, {
-      pickupLocation,
-      pickup: require('../utils/borzo').sameDayPickupFor(sellerProfile),
+    const { status, body } = await require('../utils/bookParcel').bookParcel({
+      orderId: req.params.orderId,
+      sellerId: req.user._id,
+      by: 'seller',
+      actorId: req.user._id,
     });
-
-    if (!result.ok) {
-      /*
-       * Write the failure down.
-       *
-       * It used to live only in the red toast in front of whoever pressed the
-       * button. Nothing was recorded, so nothing could chase it: the order sat
-       * in 'processing' looking exactly like one nobody had got round to yet,
-       * the customer's page went on saying "being prepared", and the one person
-       * who knew had closed the tab. A flat Shiprocket wallet is invisible in
-       * exactly that way - bookings stop dead and no screen says so.
-       */
-      // Which wallet to top up depends on which courier refused: same-day is
-      // Borzo, everything else Shiprocket, and they are separate accounts on
-      // separate dashboards. `shipmentBooking` picks the same way.
-      const courier = order.deliveryOption === 'same_day' ? 'borzo' : 'shiprocket';
-      const { kind, advice } = classifyBookingFailure(result.reason, courier);
-
-      await Order.updateOne(
-        { _id: order._id },
-        {
-          $set: {
-            // Ids a half-finished booking left behind, so a shipment that
-            // exists at the courier is never invisible here.
-            ...(result.update || {}),
-            'fulfilments.$[mine].bookingFailedReason': result.reason,
-            'fulfilments.$[mine].bookingFailedKind': kind,
-            'fulfilments.$[mine].bookingFailedAt': new Date(),
-          },
-          $inc: { 'fulfilments.$[mine].bookingAttempts': 1 },
-        },
-        { arrayFilters: [{ 'mine.sellerId': req.user._id }] }
-      );
-
-      return res.status(409).json({
-        success: false,
-        message: result.reason,
-        // What to do about it, which the courier's own wording rarely says -
-        // "recharge your Shiprocket wallet" is addressed to the account holder,
-        // who on a marketplace is usually not this seller.
-        advice,
-        kind,
-      });
-    }
-
-    /*
-     * Move THIS SELLER'S parcel to shipped, not just the order.
-     *
-     * The order's status is DERIVED from its fulfilments (see deriveStatus in
-     * models/Order.js). Writing status:'shipped' straight onto the order while
-     * the seller's fulfilment still said 'pending' left the two disagreeing -
-     * and the next time the document was saved through Mongoose the hook would
-     * recompute status from the fulfilments and quietly put it back to pending,
-     * on an order whose parcel was already with a courier.
-     *
-     * In a split order it matters more: only the seller who booked has shipped,
-     * and the order as a whole is only as far along as its least advanced part.
-     */
-    await Order.updateOne(
-      { _id: order._id },
-      {
-        $set: {
-          ...result.update,
-          'fulfilments.$[mine].status': 'shipped',
-          'fulfilments.$[mine].shippedAt': new Date(),
-          'fulfilments.$[mine].courierName': result.update.shippingCourierName,
-          'fulfilments.$[mine].awb': result.update.shippingAwb,
-          // The parcel is booked, so the old failure is history, not news.
-          'fulfilments.$[mine].bookingFailedReason': null,
-          'fulfilments.$[mine].bookingFailedKind': null,
-          'fulfilments.$[mine].bookingFailedAt': null,
-        },
-      },
-      { arrayFilters: [{ 'mine.sellerId': req.user._id }] }
-    );
-
-    /*
-     * Tell the customer their parcel is moving.
-     *
-     * This path sent NOTHING. The shipping email existed, but only the manual
-     * "save tracking" form ever sent it - so a seller who used the actual
-     * button, the one that books the courier, left the customer with no word
-     * from the shop at all. They would learn about it from the courier's own
-     * SMS, which is how a shop teaches people that it is not the place to look.
-     *
-     * Non-blocking on purpose: a booking that succeeded must not be reported
-     * as failed because an email did not go out.
-     */
-    setImmediate(async () => {
-      try {
-        const customer = await User.findById(order.customerId).select('name email');
-        if (!customer) return;
-
-        const { subject, html, text } = shippingNotificationEmail(
-          { ...order.toObject(), _id: order._id, orderNumber: order.orderNumber },
-          customer,
-          {
-            courierName: result.update.shippingCourierName,
-            trackingNumber: result.update.shippingAwb,
-            shippedDate: new Date(),
-          }
-        );
-        await require('../utils/notifyCustomer').shipped(order, { courierName: result.update.shippingCourierName, trackingNumber: result.update.shippingAwb }, { subject, html, text });
-      } catch (err) {
-        console.error('Shipping email failed for', order.orderNumber, '-', err.message);
-      }
-    });
-
-    res.json({
-      success: true,
-      message: result.pickupScheduled
-        ? 'Courier booked and pickup requested'
-        : 'Courier booked. Pickup could not be scheduled - request it from the courier dashboard.',
-      tracking: {
-        courierName: result.update.shippingCourierName,
-        trackingNumber: result.update.shippingAwb,
-        trackingUrl: result.update.shippingTrackingUrl,
-      },
-    });
+    res.status(status).json(body);
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -1537,7 +1408,7 @@ exports.cancelShipment = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Order not found' });
     }
 
-    const result = await shipment.cancelForOrder(order);
+    const result = await shipment.cancelForOrder(shipment.parcelOrder(order, req.user._id));
     if (!result.ok) {
       return res.status(409).json({ success: false, message: result.reason });
     }
@@ -1555,21 +1426,19 @@ exports.cancelShipment = async (req, res) => {
      * kept showing a courier and a timeline for a booking that no longer
      * existed.
      */
-    Object.assign(order, result.update);
-
     const fulfilment = fulfilmentOf(order, req.user._id);
     if (fulfilment) {
+      truth.clearCourier(order, fulfilment);
       fulfilment.status = 'processing';
-      fulfilment.shippedAt = null;
-      fulfilment.awb = null;
-      fulfilment.courierName = null;
-      fulfilment.shippingProvider = 'none';
-      // Scans and an ETD belong to the booking that has just been called off.
-      fulfilment.courierStatus = null;
-      fulfilment.courierStatusAt = null;
-      fulfilment.expectedDeliveryAt = null;
-      fulfilment.scans = [];
+      if (fulfilment.replacementStage === 'shipped') {
+        // An exchange parcel called off is an exchange still owed, and its goods never left.
+        fulfilment.replacementStage = 'due';
+        for (const item of order.items.filter((i) => i.status !== 'cancelled' && String(i.sellerId) === String(req.user._id))) {
+          await require('./inventoryController').applyInventoryChange({ productId: item.productId, quantity: item.quantity, type: 'restock', orderId: order._id, performedBy: req.user._id, reason: `Replacement called off for ${order.orderNumber}` });
+        }
+      }
     }
+    order.status = Order.deriveStatus(order.fulfilments);
 
     // save(), not updateOne(): the pre-validate hook is what re-derives
     // order.status from the fulfilments, and updateOne skips it.
@@ -1617,7 +1486,8 @@ exports.cancelOwnLines = async (req, res) => {
 
     // A courier already carrying the parcel has to be called off first,
     // otherwise a rider collects goods for an order that no longer exists.
-    if (order.shippingAwb || order.shippingOrderId) {
+    // Asked of this shop's own parcel: another shop's courier is not a reason.
+    if (truth.hasCourier(order, fulfilmentOf(order, req.user._id))) {
       return res.status(409).json({
         success: false,
         message: 'Cancel the courier booking first, then cancel the order',
@@ -1643,7 +1513,6 @@ exports.cancelOwnLines = async (req, res) => {
 const returns = require('../utils/settleReturn');
 const replacements = require('../utils/settleReplacement');
 const reverse = require('../utils/shiprocketReturn');
-const { classifyBookingFailure } = require('../utils/bookingFailure');
 
 /**
  * A seller closing out a return on their own parcel.
@@ -1717,7 +1586,7 @@ exports.settleReturn = async (req, res) => {
         {
           customerName: order.customerId?.name,
           customerEmail: order.customerId?.email,
-          weightKg: shipment.parcelWeight(order),
+          weightKg: shipment.parcelWeight({ items: mine }),
           // Back to whoever sold it. The platform's own address is used only
           // when the seller IS the platform shop.
           sellerAddress: (await Seller.findOne({ userId: req.user._id }))?.pickupAddress,
@@ -1762,11 +1631,25 @@ exports.settleReturn = async (req, res) => {
         { path: 'items.productId', select: 'weight sku' },
       ]);
 
-      const done = await replacements.dispatchReplacement(
-        order,
-        order.shippingAddressId,
-        { sellerId: req.user._id, actorId: req.user._id }
-      );
+      // The rider must go to THIS shop, and only once: the same two rules an
+      // ordinary parcel has (utils/bookParcel).
+      const { pickupFor, claimParcel, releaseParcel } = require('../utils/bookParcel');
+      const from = pickupFor(await Seller.findOne({ userId: req.user._id }));
+      if (!from.ok) return res.status(400).json({ success: false, message: from.message });
+      if (!(await claimParcel(order._id, req.user._id, { replacementStage: 'due' }))) {
+        return res.status(409).json({ success: false, message: 'This replacement is being booked right now, or has already gone. Reload the page.' });
+      }
+
+      let done;
+      try {
+        done = await replacements.dispatchReplacement(
+          order,
+          order.shippingAddressId,
+          { sellerId: req.user._id, actorId: req.user._id, pickupLocation: from.pickupLocation, pickupPincode: from.pickupPincode }
+        );
+      } finally {
+        await releaseParcel(order._id, req.user._id);
+      }
 
       if (!done.ok) {
         return res
@@ -1776,18 +1659,24 @@ exports.settleReturn = async (req, res) => {
       return res.json({ success: true, message: done.message, awb: done.awb });
     }
 
-    const result =
-      action === 'receive'
-        ? await returns.receiveReturn(order, {
-            by: 'seller',
-            actorId: req.user._id,
-            sellerId: req.user._id,
-          })
-        : await returns.rejectReturn(order, {
-            actorId: req.user._id,
-            sellerId: req.user._id,
-            reason,
-          });
+    /*
+     * Refusing has ONE door: the receipt check on the order page, which takes
+     * photos and puts the case before the admin (Fair Returns, plan 4.39 C:
+     * "Seller claim without photos -> not accepted"). This button refused on a
+     * typed word alone, so the rule held only for sellers who did not find it.
+     */
+    if (action === 'reject') {
+      return res.status(400).json({
+        success: false,
+        message: 'To refuse a return, open the order, choose "Not as sent" and add photos of what came back. The admin decides from the photos.',
+      });
+    }
+
+    const result = await returns.receiveReturn(order, {
+      by: 'seller',
+      actorId: req.user._id,
+      sellerId: req.user._id,
+    });
 
     if (!result.ok) {
       return res
@@ -2089,6 +1978,8 @@ exports.updateSettings = async (req, res) => {
     const r = await applyShopSettings(seller, req.body || {});
     if (r.error) return res.status(400).json({ success: false, message: r.error });
     await seller.save();
+    // Again after the save: a visit in between would have stored the old page.
+    if ((r.changed || []).some((c) => c.startsWith('break '))) require('../utils/hiddenSellers').forget();
 
     return res.json({
       success: true,

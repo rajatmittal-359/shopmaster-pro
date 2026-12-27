@@ -169,18 +169,19 @@ export default function Sellers() {
     };
   }, []);
 
-  const run = async (fn) => {
+  // `about` is the shop and the call: a refusal is shown on that shop's row, not at the top of a long list.
+  const run = async (fn, about = {}) => {
     setState({ status: 'working' });
     try {
       await fn();
       await load();
     } catch (err) {
-      setState({ status: 'error', message: err.message });
+      setState({ status: 'error', message: err.message, ...about });
     }
   };
   const reauth = useReauth();
   // The commission change is the one PATCH here that moves money: step-up.
-  const patch = (id, path, body) => run(() => (path === '/commission' ? reauth.run(() => authedFetch(`/admin/sellers/${id}${path}`, { method: 'PATCH', body })) : authedFetch(`/admin/sellers/${id}${path}`, { method: 'PATCH', body })));
+  const patch = (id, path, body) => run(() => (path === '/commission' ? reauth.run(() => authedFetch(`/admin/sellers/${id}${path}`, { method: 'PATCH', body })) : authedFetch(`/admin/sellers/${id}${path}`, { method: 'PATCH', body })), { sellerId: id, path });
 
   const counts = useMemo(() => {
     const c = { waiting: 0, selling: 0, suspended: 0, turned: 0 };
@@ -216,7 +217,7 @@ export default function Sellers() {
   return (
     <div>
       <p aria-live="polite" className="min-h-5 text-sm">
-        {state.status === 'error' && <span className="text-destructive">{state.message}</span>}
+        {state.status === 'error' && !state.sellerId && <span className="text-destructive">{state.message}</span>}
       </p>
 
       <PanelTabs
@@ -283,13 +284,24 @@ export default function Sellers() {
                               {waiting && <DropdownMenuItem onClick={() => setAsking({ kind: 'ask', seller })}>Ask for…</DropdownMenuItem>}
                               {waiting && <DropdownMenuItem onClick={() => setAsking({ kind: 'reject', seller })}>Turn down</DropdownMenuItem>}
                               {st === 'rejected' && <DropdownMenuItem onClick={() => patch(seller._id, '/approve')}>Approve after all</DropdownMenuItem>}
-                              {(st === 'approved' || waiting) && <DropdownMenuItem onClick={() => setEditing(seller)}>Edit shop details for them</DropdownMenuItem>}
+                              {/* For every shop: a paused one needs its pickup nickname before it can sell again. */}
+                              <DropdownMenuItem onClick={() => setEditing(seller)}>Edit shop details for them</DropdownMenuItem>
                               {st === 'approved' && <><DropdownMenuSeparator /><DropdownMenuItem onClick={() => setAsking({ kind: 'suspend', seller })}>Suspend</DropdownMenuItem></>}
                               {st === 'suspended' && <DropdownMenuItem onClick={() => patch(seller._id, '/activate')}>Let them sell again</DropdownMenuItem>}
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </span>
                       </div>
+
+                      {/* The server says what is missing and where to put it, so its words are whole and the door is beside them. */}
+                      {state.status === 'error' && state.sellerId === seller._id && (
+                        <div role="alert" className="mt-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
+                          <p className="text-destructive">{state.message}</p>
+                          {['/approve', '/activate'].includes(state.path) && (
+                            <Button className="mt-2" variant="outline" size="sm" onClick={() => setEditing(seller)}>Edit shop details for them</Button>
+                          )}
+                        </div>
+                      )}
 
                       {isOpen && (
                         <div className="mt-3 rounded-lg border bg-muted/30 p-3">
@@ -355,6 +367,7 @@ export default function Sellers() {
               : ['We could not verify the business', 'They sell something we do not carry', 'The same shop has applied already']
         }
         requireReason
+        minReason={4}
         destructive={asking?.kind !== 'ask'}
         confirmLabel={asking?.kind === 'suspend' ? 'Suspend this shop' : asking?.kind === 'ask' ? 'Send the ask' : 'Turn it down'}
         busy={state.status === 'working'}

@@ -80,6 +80,10 @@ const reconcileOnce = async () => {
     );
 
     let dirty = false;
+    // What each parcel has to tell people, said after the save. The bells were
+    // rung with a name that only existed inside the loop below, so every order
+    // that moved threw here - after the save, where it read as a failed one.
+    const news = [];
 
     for (const fulfilment of parcels) {
       asked += 1;
@@ -104,6 +108,8 @@ const reconcileOnce = async () => {
         etd: result.etd,
         scans: result.scans,
       });
+
+      if (events?.length) news.push([fulfilment, events]);
 
       /*
        * Things the shared rules do not own, because only tracking carries them.
@@ -148,7 +154,7 @@ const reconcileOnce = async () => {
         // by the pre-validate hook, and updateOne skips it.
         await order.save();
         // Same bells as the webhook path, for the facts the webhook missed (utils/courierEvents).
-        if (events?.length) await require('../utils/courierEvents').notifyCourierEvents(order, fulfilment, events);
+        for (const [parcel, events] of news) await require('../utils/courierEvents').notifyCourierEvents(order, parcel, events);
       } catch (err) {
         console.error(`Could not save reconciled order ${order.orderNumber}:`, err.message);
       }

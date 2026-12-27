@@ -99,6 +99,9 @@ const readPayload = (body = {}) => {
   };
 };
 
+/** What we add behind the order number on a shipment: -S2 (second shop), -EX (exchange), -R2 (booked again). */
+const REF_TAIL = /(-S\d+)?(-EX)?(-R\d+)?$/;
+
 exports.courierUpdate = async (req, res) => {
   // Answer first, work after: a courier feed should never be waiting on our
   // database, and a slow reply is how these get disabled.
@@ -143,7 +146,7 @@ exports.courierUpdate = async (req, res) => {
       ? await Order.findOne({
           $or: [{ shippingAwb: awb }, { 'fulfilments.awb': awb }],
         })
-      : await Order.findOne({ orderNumber: String(orderRef).replace(/-R\d+$/, '') });
+      : await Order.findOne({ orderNumber: String(orderRef).replace(REF_TAIL, '') });
 
     if (!order) {
       console.warn('Courier webhook: no order for', awb || orderRef);
@@ -151,8 +154,12 @@ exports.courierUpdate = async (req, res) => {
     }
 
     // In a split order only the parcel this AWB belongs to moves.
+    // Without an AWB on record the reference says which (-S2 = the second shop,
+    // utils/shipmentBooking); it used to fall to the first shop's whatever it was.
+    const named = Number((String(orderRef || '').match(/-S(\d+)(-EX)?(-R\d+)?$/) || [])[1]) || null;
     const fulfilment =
-      (awb && order.fulfilments.find((f) => f.awb === awb)) || order.fulfilments[0];
+      (awb && order.fulfilments.find((f) => f.awb === awb)) ||
+      (named ? order.fulfilments[named - 1] : order.fulfilments.length <= 1 ? order.fulfilments[0] : null);
 
     if (!fulfilment) {
       console.warn('Courier webhook: order', order.orderNumber, 'has no fulfilment');

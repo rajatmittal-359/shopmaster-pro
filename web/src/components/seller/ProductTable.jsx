@@ -409,10 +409,21 @@ export default function ProductTable() {
                         {t('View in shop')}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={() => toggleActive(product)}>
-                        {product.isActive ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                        {t(product.isActive ? 'Hide from shop' : 'Show in shop')}
-                      </DropdownMenuItem>
+                      {/* A draft has not met the rules yet, so there is no
+                          switch to show it (27 Dec 2026) - one tap used to put a
+                          half-filled listing on sale. The way in is the form's
+                          own "List it", as Shopify's and Amazon's drafts do. */}
+                      {isDraft(product) && !product.isActive ? (
+                        <DropdownMenuItem render={<Link href={`/seller/products/${product._id}`} />}>
+                          <Eye className="size-4" />
+                          {t('Finish and list it')}
+                        </DropdownMenuItem>
+                      ) : (
+                        <DropdownMenuItem onClick={() => toggleActive(product)}>
+                          {product.isActive ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                          {t(product.isActive ? 'Hide from shop' : 'Show in shop')}
+                        </DropdownMenuItem>
+                      )}
                       <DropdownMenuItem onClick={() => removeProduct(product)} className="text-destructive">
                         <Trash2 className="size-4" />
                         {t('Delete')}

@@ -43,6 +43,13 @@ const RULES = {
 
   /** Business days to hand a paid order to the courier. */
   dispatchDays: 2,
+  /**
+   * Days past that date after which an order nobody sent is cancelled by itself
+   * and the customer paid back; 0 = never (27 Dec 2026, utils/lateDispatch).
+   * The shop is warned three days before. It costs the shop nothing.
+   * Off until the admin sets it (7 is the plan): Admin > Settings.
+   */
+  cancelLateAfterDays: 0,
   /** Days after delivery in which a customer may ask for a return or exchange. */
   returnWindowDays: 7,
   /** Days after delivery when the payout is released (the return window has to close). */

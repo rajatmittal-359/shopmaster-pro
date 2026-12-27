@@ -92,6 +92,7 @@ const makeOrder = () =>
 
 beforeEach(() => {
   originals.orderFindOne = Order.findOne;
+  originals.updateOne = Order.updateOne;
   orderDoc = makeOrder();
 
   // Matches the controller's $or on refundId at either level.
@@ -101,10 +102,25 @@ beforeEach(() => {
     if (orderDoc.items.some((i) => wanted.includes(i.refundId))) return orderDoc;
     return null;
   });
+
+  // The two writes the controller makes, applied to the stored order.
+  Order.updateOne = vi.fn(async (filter, { $set }, { arrayFilters } = {}) => {
+    if (filter.refundId) {
+      if (orderDoc.refundId === filter.refundId) Object.assign(orderDoc, $set);
+      return {};
+    }
+    const wanted = arrayFilters[0]['line.refundId'];
+    for (const item of orderDoc.items) {
+      if (item.refundId !== wanted) continue;
+      for (const [k, v] of Object.entries($set)) item[k.replace('items.$[line].', '')] = v;
+    }
+    return {};
+  });
 });
 
 afterEach(() => {
   Order.findOne = originals.orderFindOne;
+  Order.updateOne = originals.updateOne;
 });
 
 describe('a refund that went through', () => {
@@ -114,7 +130,17 @@ describe('a refund that went through', () => {
     expect(res.status).toBe(200);
     expect(orderDoc.refundStatus).toBe('completed');
     expect(orderDoc.refundedAt).toBeTruthy();
-    expect(orderDoc.save).toHaveBeenCalled();
+  });
+
+  it('does not overwrite a newer refund that was queued while this news was being read', async () => {
+    const asRead = { ...makeOrder(), save: vi.fn() };
+    Order.findOne = vi.fn(async () => asRead);
+    Object.assign(orderDoc, { refundId: null, refundStatus: 'queued' });
+
+    await send(refundEvent('refund.processed', REFUND_ID));
+
+    expect(orderDoc.refundStatus).toBe('queued');
+    expect(asRead.save).not.toHaveBeenCalled();
   });
 });
 

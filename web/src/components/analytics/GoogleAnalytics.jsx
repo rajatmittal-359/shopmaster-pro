@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import Script from 'next/script';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { GA_ID, isInternalTraffic } from '@/lib/analytics';
+import { analyticsAddress } from '@/lib/analyticsAddress';
 import { useSession } from '@/lib/session';
 import { readConsent, useConsent, useOnRealHost } from '@/lib/consent';
 
@@ -44,6 +45,18 @@ const consentOf = (choice) => {
   return { ad_storage: v, ad_user_data: v, ad_personalization: v, analytics_storage: v };
 };
 
+/*
+ * The addresses every event carries. Left alone, gtag.js reads them from the
+ * browser itself for each event it sends - scrolls and engagement pings as well
+ * as our own - so cleaning the page_view alone would still have sent a reset
+ * token. `set` replaces them for all of them; it is repeated on each navigation.
+ */
+const setAddress = () =>
+  window.gtag('set', {
+    page_location: analyticsAddress(window.location.href),
+    page_referrer: analyticsAddress(document.referrer),
+  });
+
 export default function GoogleAnalytics() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -55,9 +68,10 @@ export default function GoogleAnalytics() {
   useEffect(() => {
     if (!GA_ID || !realHost || window.gtag) return;
     gtag('consent', 'default', consentOf(readConsent()));
-    gtag('js', new Date());
-    gtag('config', GA_ID, { send_page_view: false, anonymize_ip: true });
     window.gtag = gtag;
+    gtag('js', new Date());
+    setAddress();
+    gtag('config', GA_ID, { send_page_view: false, anonymize_ip: true });
   }, [realHost]);
 
   useEffect(() => {
@@ -67,7 +81,9 @@ export default function GoogleAnalytics() {
 
   useEffect(() => {
     if (!GA_ID || !realHost || typeof window.gtag !== 'function') return;
-    const query = searchParams?.toString();
+    const address = analyticsAddress(window.location.href);
+    const { pathname: path, search } = new URL(address);
+    setAddress();
     /*
      * The shop looking at its own site is still SENT, but marked.
      *
@@ -80,8 +96,8 @@ export default function GoogleAnalytics() {
      */
     const internal = isInternalTraffic(pathname, { isSeller: canSell, isAdmin });
     window.gtag('event', 'page_view', {
-      page_path: query ? `${pathname}?${query}` : pathname,
-      page_location: window.location.href,
+      page_path: `${path}${search}`,
+      page_location: address,
       page_title: document.title,
       ...(internal ? { traffic_type: 'internal' } : {}),
     });
