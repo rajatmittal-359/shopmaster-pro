@@ -50,6 +50,12 @@ services:
       # Server components talk to the API over the compose network, not the internet.
       API_INTERNAL_URL: http://api:5000/api
     expose: ["3000"]
+    # What Next remembers (pages, answers, resized pictures) lies on the box, not
+    # in the container, so that removing the container takes a moment. release.sh
+    # makes the folders and clears the old ones; the reason is written there.
+    volumes:
+      - ./cache/${TAG:-latest}/next:/app/.next/cache
+      - ./cache/${TAG:-latest}/pages:/app/.next/server/route-cache
     depends_on:
       api:
         condition: service_healthy

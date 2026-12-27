@@ -129,10 +129,14 @@ jobs:
           username: ubuntu
           key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
           script_stop: true
-          command_timeout: 10m
+          # Longer than a release and its way back together. If the connection is cut
+          # all the same, release.sh goes on by itself (last-release.log on the box).
+          command_timeout: 30m
           script: |
             cd /srv/shopmaster
+            # A release whose connection was cut may still be at work, reading these very files.
+            flock -n .release.lock true || { echo "another release is still at work here - see last-release.log"; exit 1; }
             curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/deploy/compose.yml -o compose.yml
             curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/deploy/Caddyfile -o Caddyfile
-            curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/deploy/release.sh -o release.sh && chmod +x release.sh
+            curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/deploy/release.sh -o release.sh.new && chmod +x release.sh.new && mv release.sh.new release.sh
             ./release.sh ${{ inputs.tag || needs.build.outputs.tag }}
